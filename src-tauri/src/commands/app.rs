@@ -74,6 +74,7 @@ pub async fn settings_set(state: State<'_, AppState>, req: SettingsPatch) -> App
     let saved = blocking(move || Ok(store.settings_update(&defaults, patch)?)).await?;
     if let Some(node) = &state.node {
         node.set_name(&saved.device_name);
+        node.set_discoverable(saved.discoverable);
     }
     Ok(saved)
 }

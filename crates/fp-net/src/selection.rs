@@ -21,6 +21,8 @@ pub struct Selection {
     pub items: Vec<TransferItemSummary>,
     pub files: Vec<SelFile>,
     pub total_bytes: u64,
+    /// What was picked (files and folders), so it can be rebuilt for Retry.
+    pub roots: Vec<PathBuf>,
 }
 
 /// OS clutter never worth sending.
@@ -36,6 +38,7 @@ impl Selection {
             items: Vec::new(),
             files: Vec::new(),
             total_bytes: 0,
+            roots: paths.to_vec(),
         };
         for root in paths {
             let meta = std::fs::symlink_metadata(root).map_err(|e| AppError::from_io(&e))?;

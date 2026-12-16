@@ -11,10 +11,12 @@ publish.workspace = true
 fp-core.workspace = true
 fp-store.workspace = true
 fp-fs.workspace = true
+same-file = "1"
 serde.workspace = true
 serde_json.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
 tempfile.workspace = true

@@ -11,6 +11,12 @@ pub const TMP_SUFFIX: &str = ".fporter-tmp";
 /// "name (n).ext" for the first n ≥ `start` that doesn't exist and isn't in
 /// `taken` (case-insensitive), next to `path`.
 pub fn unique_name(path: &Path, start: u32, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
+    unique_name_from(path, start, taken).0
+}
+
+/// [`unique_name`], also returning the number used, so a caller naming many
+/// files alike can start the next search after it instead of at 2 again.
+pub fn unique_name_from(path: &Path, start: u32, taken: &dyn Fn(&Path) -> bool) -> (PathBuf, u32) {
     let stem = path
         .file_stem()
         .unwrap_or_default()
@@ -24,7 +30,7 @@ pub fn unique_name(path: &Path, start: u32, taken: &dyn Fn(&Path) -> bool) -> Pa
     loop {
         let candidate = path.with_file_name(format!("{stem} ({n}){ext}"));
         if fs::symlink_metadata(&candidate).is_err() && !taken(&candidate) {
-            return candidate;
+            return (candidate, n);
         }
         n += 1;
     }

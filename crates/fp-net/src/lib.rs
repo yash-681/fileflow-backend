@@ -10,5 +10,6 @@ pub mod selection;
 pub mod tls;
 pub mod wire;
 
+pub use identity::KeyStore;
 pub use node::{Node, NodeConfig, Trash, DEFAULT_PORT};
 pub use selection::Selection;

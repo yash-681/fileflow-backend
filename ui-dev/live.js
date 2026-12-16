@@ -19,11 +19,11 @@
 
   // Which screens talk to the backend. Shown in each screen's header and notes.
   const WIRING = {
-    overview: ['partial', '“Files scanned” and recent activity are live. Duplicates and devices are sample data.'],
+    overview: ['partial', '“Files scanned”, duplicate groups and recent activity are live. Devices on this card are sample data.'],
     scan: ['live', 'Folder picker, scan, progress, cancel and the file list use the real backend.'],
     categories: ['live', 'Counts come from the real scan. The preview is the backend’s plan (real paths, conflicts, keep both / skip / replace); applying moves files with progress, cancel and undo.'],
-    duplicates: ['mock', 'Duplicate detection arrives in Milestone 4.'],
-    rules: ['mock', 'Rules arrive in Milestone 5. Previews match against the real scan, but nothing is applied.'],
+    duplicates: ['live', 'Content hashing (BLAKE3, size prefilter, first 64 KB, then full) over the real scan; groups, suggested keep, Trash or review folder through the backend plan, with undo.'],
+    rules: ['live', 'Rules are saved in the backend. Preview matches the last scan; applying moves, copies or renames with progress and undo.'],
     history: ['live', 'The real operation journal: status, per-file outcomes, and undo when it is still safe.'],
     devices: ['live', 'Discovery (mDNS), manual add by IP, pairing with a 6-digit code on both screens, and forget use the real backend.'],
     send: ['live', 'Native picker, trusted devices, receiver approval, encrypted transfer with progress, BLAKE3 verification, cancel and retry use the real backend.'],
@@ -298,7 +298,7 @@
     }
     let html = origScan.call(this);
     if (st === 'results' && LS.summary) {
-      html = html.replace(/0 duplicate groups found\s*<button[^>]*>Review →<\/button>/, 'duplicate check arrives in Milestone 4.');
+      if (DUP.checkedScan !== LS.summary.scanId) html = html.replace(/0 duplicate groups found/, 'duplicates not checked yet');
       const s = LS.summary;
       const notes = [];
       if (s.filesScanned > S.files.length) notes.push(`Showing the first ${S.files.length.toLocaleString()} of ${s.filesScanned.toLocaleString()} files (prototype display limit).`);
@@ -308,10 +308,37 @@
     return html;
   };
 
-  // ---------------------------------------------------- organise (not yet)
+  // ------------------------------------------------------------ duplicates
+  // Groups come from duplicates_list once duplicates_find has run for the
+  // current scan. Shaped like the prototype's groups (arrays of files,
+  // suggested keep first) so the nav badge and overview count work.
+  const DUP = { checkedScan: null, groups: [], sel: {}, finds: new Set() };
   const origDupGroups = dupGroups;
   window.dupGroups = function () {
-    return realFiles() ? [] : origDupGroups();
+    if (!realFiles()) return origDupGroups();
+    if (!LS.summary || DUP.checkedScan !== LS.summary.scanId) return [];
+    return DUP.groups.map((g) => {
+      const files = g.files.map((f) => ({ ...mapFile(f, S.scan.folder), hash: g.contentHash.slice(0, 12) }));
+      files.sort((a, b) => (b.id === g.suggestedKeepId) - (a.id === g.suggestedKeepId));
+      return files;
+    });
+  };
+  async function refreshDupes() {
+    if (!LS.summary || DUP.checkedScan !== LS.summary.scanId) return;
+    DUP.groups = await call('duplicates_list', { scanId: LS.summary.scanId });
+    const ids = new Set(DUP.groups.flatMap((g) => g.files.map((f) => f.id)));
+    for (const k of Object.keys(DUP.sel)) if (!ids.has(k)) delete DUP.sel[k];
+  }
+  API.dupFind = async function () {
+    if (!LS.summary) return go('scan');
+    try {
+      const { operationId } = await call('duplicates_find', { scanId: LS.summary.scanId });
+      DUP.finds.add(operationId);
+      DUP.findScan = LS.summary.scanId;
+      track(operationId, 'Checking for duplicates', 'find');
+    } catch (e) {
+      showError(e);
+    }
   };
 
   // ------------------------------------------- organise: plan → apply → undo
@@ -348,13 +375,27 @@
     return parts.filter(Boolean);
   }
 
+  // What a plan does, for the preview text and the confirm button.
+  function planWords(p) {
+    const n = p.actionCount, files = n === 1 ? 'file' : 'files';
+    const a = p.actions[0] ? p.actions[0].action : 'move';
+    const bin = S.plat === 'mac' ? 'the Trash' : 'the Recycle Bin';
+    if (a === 'trash') return { what: `will move to ${bin}`, btn: `Move ${n} to ${S.plat === 'mac' ? 'Trash' : 'Recycle Bin'}`, policy: false, to: bin };
+    if (p.kind === 'categorize') return { what: 'will move into category folders', btn: `Move ${n} ${files}`, policy: true };
+    if (p.kind === 'duplicates') return { what: 'will move to the “FilePorter Review” folder', btn: `Move ${n} ${files}`, policy: false };
+    if (a === 'copy') return { what: 'will be copied', btn: `Copy ${n} ${files}`, policy: true };
+    if (a === 'rename') return { what: 'will be renamed', btn: `Rename ${n} ${files}`, policy: true };
+    return { what: 'will be moved', btn: `Move ${n} ${files}`, policy: true };
+  }
+
   function previewModal() {
     const p = ORG.plan;
+    const w = planWords(p);
     const rows = p.actions.slice(0, 300).map((a) => {
       const c = a.conflict;
       const chip = !c ? '' : c.policy === 'keepBoth' ? `<span class="chip warn">saved as ${esc(c.resolvedName || '')}</span>` : c.policy === 'skip' ? '<span class="chip mute">skipped</span>' : '<span class="chip err">replaces existing</span>';
       const f = S.files.find((x) => x.id === a.fileId);
-      return `<tr><td>${ICON[f ? f.t : 'other']} ${esc(a.name)} ${chip}</td><td class="path">${esc(pathOf(dirOf(a.from), ''))}</td><td class="path">${esc(pathOf(dirOf(a.to || ''), ''))}</td></tr>`;
+      return `<tr><td>${ICON[f ? f.t : 'other']} ${esc(a.name)} ${chip}</td><td class="path">${esc(pathOf(dirOf(a.from), ''))}</td><td class="path">${a.action === 'trash' ? esc(w.to) : a.action === 'rename' ? esc(a.to ? a.to.split(sep()).pop() : '') : esc(pathOf(dirOf(a.to || ''), ''))}</td></tr>`;
     }).join('');
     const more = p.actions.length > 300 ? `<p class="small muted">…and ${p.actions.length - 300} more.</p>` : '';
     const conflicts = p.conflictCount
@@ -362,17 +403,19 @@
       : '';
     const sel = (v, label) => `<option value="${v}" ${ORG.policy === v ? 'selected' : ''}>${label}</option>`;
     const expires = new Date(p.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    modal(`<div class="mh"><div style="font-size:24px">👀</div><div><h2>Preview: ${esc(p.title)}</h2><p class="small muted" style="margin:4px 0 0">${p.actionCount} file${p.actionCount === 1 ? '' : 's'} (${fmt(p.totalBytes)}) will move into category folders. Nothing is changed until you confirm. Preview valid until ${expires}.</p></div></div>
+    modal(`<div class="mh"><div style="font-size:24px">👀</div><div><h2>Preview: ${esc(p.title)}</h2><p class="small muted" style="margin:4px 0 0">${p.actionCount} file${p.actionCount === 1 ? '' : 's'} (${fmt(p.totalBytes)}) ${w.what}. Nothing is changed until you confirm. Preview valid until ${expires}.</p></div></div>
       <div class="mb">${conflicts}
-      ${p.actionCount ? `<div style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>File</th><th>From</th><th>To</th></tr></thead><tbody>${rows}</tbody></table></div>${more}` : '<p>Everything is already in its category folder. Nothing to move.</p>'}
-      <div class="row" style="margin-top:12px"><span class="small"><b>If a name already exists:</b></span><select id="colPol" onchange="LIVEFP.orgPolicy(this.value)">${sel('keepBoth', 'Keep both (add “ (2)”)')}${sel('skip', 'Skip that file')}${sel('replace', 'Replace existing (old file to Trash)')}</select></div></div>
-      <div class="mf"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" data-focus ${p.actionCount ? '' : 'disabled'} onclick="LIVEFP.orgApply(false)">Move ${p.actionCount} file${p.actionCount === 1 ? '' : 's'}</button></div>`, true);
+      ${p.actionCount ? `<div style="max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table><thead><tr><th>File</th><th>From</th><th>To</th></tr></thead><tbody>${rows}</tbody></table></div>${more}` : `<p>${p.kind === 'categorize' ? 'Everything is already in its category folder. Nothing to move.' : 'No files match. Nothing would change.'}</p>`}
+      <div class="row" style="margin-top:12px;${w.policy ? '' : 'display:none'}"><span class="small"><b>If a name already exists:</b></span><select id="colPol" onchange="LIVEFP.orgPolicy(this.value)">${sel('keepBoth', 'Keep both (add “ (2)”)')}${sel('skip', 'Skip that file')}${sel('replace', 'Replace existing (old file to Trash)')}</select></div></div>
+      <div class="mf"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" data-focus ${p.actionCount ? '' : 'disabled'} onclick="LIVEFP.orgApply(false)">${esc(w.btn)}</button></div>`, true);
   }
 
-  async function preview() {
+  // ORG.again re-runs the last preview (policy change, stale plan).
+  async function preview(again) {
     if (!LS.summary) return go('scan');
+    if (again) ORG.again = again;
     try {
-      ORG.plan = await call('categorize_preview', { scanId: LS.summary.scanId, conflictPolicy: ORG.policy });
+      ORG.plan = await ORG.again();
       previewModal();
     } catch (e) {
       closeModal();
@@ -381,7 +424,7 @@
   }
   window.catPreview = function () {
     if (!realFiles()) return toast('Scan a folder first.');
-    preview();
+    preview(() => call('categorize_preview', { scanId: LS.summary.scanId, conflictPolicy: ORG.policy }));
   };
   API.orgPolicy = function (v) {
     ORG.policy = v;
@@ -410,12 +453,25 @@
   async function finish(p) {
     ORG.running = null;
     closeModal();
+    if (DUP.finds.has(p.operationId)) {
+      DUP.finds.delete(p.operationId);
+      ORG.ops.delete(p.operationId);
+      if (p.status === 'completed' && DUP.findScan === (LS.summary && LS.summary.scanId)) {
+        DUP.checkedScan = DUP.findScan;
+        DUP.sel = {};
+        await refreshDupes().catch(showError);
+      }
+      render();
+      toast(p.status === 'completed' ? `✅ ${esc(p.detail)}` : `⚠️ ${esc(p.detail)}`, null, null, 6000);
+      return announce(p.detail);
+    }
     try {
       if (LS.summary) await loadScan(LS.summary);
     } catch (e) {
       /* the scan may have been replaced; History still updates */
     }
     await refreshOps().catch(showError);
+    await refreshDupes().catch(() => {});
     render();
     const undoBtn = p.status !== 'failed' && p.succeeded > 0 && !ORG.undoOps.has(p.operationId);
     const msg = p.status === 'completed' ? `✅ ${esc(p.detail)}` : p.status === 'cancelled' ? `⏹ ${esc(p.detail)}` : `⚠️ ${esc(p.detail)}${p.error ? ' (' + esc(p.error.code) + ')' : ''}`;
@@ -430,7 +486,7 @@
     const txt = document.getElementById('optext');
     const total = payload.total || 0;
     if (bar && total) bar.style.width = Math.round((100 * payload.completed) / total) + '%';
-    if (txt) txt.textContent = `${payload.completed} of ${total} files${payload.bytesTotal ? ' · ' + fmt(payload.bytesDone || 0) + ' of ' + fmt(payload.bytesTotal) : ''}`;
+    if (txt) txt.textContent = `${payload.phase === 'hashing' ? 'Comparing contents · ' : ''}${payload.completed} of ${total} files${payload.bytesTotal ? ' · ' + fmt(payload.bytesDone || 0) + ' of ' + fmt(payload.bytesTotal) : ''}`;
   });
   TAURI.event.listen('op://completed', ({ payload }) => {
     if (ORG.ops.has(payload.operationId)) return finish(payload);
@@ -441,7 +497,7 @@
     const p = ORG.plan;
     if (!p) return;
     if (p.needsReplaceConfirmation && !confirmed) {
-      return modal(`<div class="mh"><div style="font-size:26px">⚠️</div><div><h2>Replace existing files?</h2></div></div><div class="mb">Files that are already there will be moved to ${S.plat === 'mac' ? 'the Trash' : 'the Recycle Bin'} and replaced. Undo puts the moved files back, but the replaced files stay in the Trash for you to restore by hand.<label class="row" style="margin-top:12px"><input type="checkbox" id="repck" onchange="document.getElementById('repgo').disabled=!this.checked"> I understand the existing files will be replaced</label></div><div class="mf"><button class="btn" onclick="LIVEFP.orgBack()">Back</button><button class="btn dan" id="repgo" disabled onclick="LIVEFP.orgApply(true)">Replace</button></div>`);
+      return modal(`<div class="mh"><div style="font-size:26px">⚠️</div><div><h2>Replace existing files?</h2></div></div><div class="mb">Files that are already there will be moved to ${S.plat === 'mac' ? 'the Trash' : 'the Recycle Bin'} and replaced. Undo puts the moved files back and restores the replaced files from the Trash.<label class="row" style="margin-top:12px"><input type="checkbox" id="repck" onchange="document.getElementById('repgo').disabled=!this.checked"> I understand the existing files will be replaced</label></div><div class="mf"><button class="btn" onclick="LIVEFP.orgBack()">Back</button><button class="btn dan" id="repgo" disabled onclick="LIVEFP.orgApply(true)">Replace</button></div>`);
     }
     try {
       const { operationId } = await call('operation_apply', { planId: p.planId, confirmReplace: !!confirmed });
@@ -451,21 +507,15 @@
       closeModal();
       if (e.code === 'E_PLAN_STALE') {
         toast(`⚠️ ${esc(e.message)}`, 'Preview again', () => preview(), 10000);
+        refreshDupes().then(render).catch(() => {});
       } else showError(e);
     }
   };
   API.orgBack = previewModal;
-  window.applyOp = function () {
-    // Duplicates and rules arrive in Milestones 4–5.
-    closeModal();
-    modal(`<div class="mh"><div style="font-size:24px">🚧</div><h2>Not connected yet</h2></div>
-      <div class="mb">Duplicates and rules arrive in Milestones 4–5. Organizing by category works now.<br><br><b>No files were changed.</b></div>
-      <div class="mf"><button class="btn pri" data-focus onclick="closeModal()">OK</button></div>`);
-  };
 
   window.undoOp = function (id) {
     const h = S.history.find((x) => x.id === id) || { title: 'this change', n: '' };
-    modal(`<div class="mh"><div style="font-size:24px">↩️</div><h2>Undo “${esc(h.title)}”?</h2></div><div class="mb">The moved files will be put back where they were. Undo only runs if every file is still exactly where FilePorter left it.</div><div class="mf"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" data-focus onclick="LIVEFP.orgUndo('${id}')">Undo</button></div>`);
+    modal(`<div class="mh"><div style="font-size:24px">↩️</div><h2>Undo “${esc(h.title)}”?</h2></div><div class="mb">Moved and renamed files go back where they were, copies are moved to the ${S.plat === 'mac' ? 'Trash' : 'Recycle Bin'}, and files FilePorter put in the ${S.plat === 'mac' ? 'Trash' : 'Recycle Bin'} are restored. Undo only runs if every file is still exactly where FilePorter left it.</div><div class="mf"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" data-focus onclick="LIVEFP.orgUndo('${id}')">Undo</button></div>`);
   };
   API.orgUndo = async function (id) {
     const h = S.history.find((x) => x.id === id);
@@ -527,19 +577,152 @@
   const origDup = P.duplicates.render;
   P.duplicates.render = function () {
     if (!realFiles()) return origDup.call(this);
-    const saved = S.files;
-    let inner;
-    S.files = SEED.map((x) => ({ ...x }));
-    try {
-      inner = origDup.call(this);
-    } finally {
-      S.files = saved;
+    if (DUP.checkedScan !== LS.summary.scanId) {
+      if (!ORG.running) setTimeout(API.dupFind, 0); // first visit for this scan: check now
+      return emptyBox('🔍', 'Checking for duplicates…', `Comparing file contents in ${esc(S.scan.folder)}. Files with the same size are hashed; nothing is changed.`, '<button class="btn" onclick="LIVEFP.dupFind()">Check now</button>');
     }
-    return `<div class="futlock"><div class="futbody" aria-hidden="true" inert>${inner}</div>
-      <div class="futov"><div class="futcard" role="status"><div class="futic">👯</div><span class="chip warn">Milestone 4</span>
-        <h3>Duplicate detection isn’t connected yet</h3>
-        <p>Your scan of ${esc(S.scan.folder)} found ${S.files.length.toLocaleString()} files. Content hashing and duplicate groups arrive in Milestone 4. The planned screen is shown faded behind this message, with sample data.</p>
-        <button class="btn pri" onclick="go('scan')">Back to files</button></div></div></div>`;
+    const gs = DUP.groups;
+    if (!gs.length) return emptyBox('🎉', 'No duplicates found', `Every file in ${esc(S.scan.folder)} is unique.`, '<button class="btn" onclick="LIVEFP.dupFind()">Check again</button>');
+    gs.forEach((g) => g.files.forEach((f) => { if (DUP.sel[f.id] === undefined) DUP.sel[f.id] = f.id !== g.suggestedKeepId; }));
+    const sel = gs.flatMap((g) => g.files).filter((f) => DUP.sel[f.id]);
+    const save = sel.reduce((a, f) => a + f.sizeBytes, 0);
+    const bin = S.plat === 'mac' ? 'Trash' : 'Recycle Bin';
+    return `<div class="card row" style="margin-bottom:14px;position:sticky;top:-20px;z-index:2"><b>${gs.length} group${gs.length === 1 ? '' : 's'}</b><span class="muted">· ${sel.length} copies selected · frees ${fmt(save)}</span><span style="flex:1"></span>
+      <button class="btn sm" onclick="LIVEFP.dupAll(true)">Select suggested</button><button class="btn sm" onclick="LIVEFP.dupAll(false)">Clear</button><button class="btn sm ghost" onclick="LIVEFP.dupFind()">Check again</button>
+      <button class="btn" ${sel.length ? '' : 'disabled'} onclick="LIVEFP.dupPreview('moveToReview')">Move to review folder…</button>
+      <button class="btn pri" ${sel.length ? '' : 'disabled'} onclick="LIVEFP.dupPreview('trash')">Move ${sel.length} to ${bin}…</button></div>
+      ${gs.map((g) => {
+        const kept = g.files.filter((f) => !DUP.sel[f.id]).length;
+        const files = [...g.files].sort((a, b) => (b.id === g.suggestedKeepId) - (a.id === g.suggestedKeepId));
+        return `<div class="dupg"><div class="hd">${ICON[KIND[files[0].fileKind] || 'other']} <b>${esc(files[0].name)}</b><span class="muted small">${g.files.length} copies · ${fmt(g.sizeBytes)} each · checksum ${esc(g.contentHash.slice(0, 12))}…</span><span style="flex:1"></span>${kept === 0 ? '<span class="chip err">At least one copy must be kept</span>' : `<span class="chip ok">Keeping ${kept}</span>`}</div>
+        ${files.map((f) => `<label><input type="checkbox" ${DUP.sel[f.id] ? 'checked' : ''} onchange="LIVEFP.dupPick('${esc(f.id)}',this.checked)"> <span style="flex:1">${esc(f.name)} ${f.id === g.suggestedKeepId ? '<span class="chip info">oldest – suggested keep</span>' : ''}</span><span class="path">${esc(pathOf([S.scan.folder, ...f.location], ''))}</span><span class="muted small" style="width:90px;text-align:right">${f.modifiedAt ? f.modifiedAt.slice(0, 10) : '—'}</span></label>`).join('')}</div>`;
+      }).join('')}`;
+  };
+  API.dupPick = function (id, v) {
+    DUP.sel[id] = v;
+    renderContent();
+  };
+  API.dupAll = function (v) {
+    DUP.groups.forEach((g) => g.files.forEach((f) => (DUP.sel[f.id] = v ? f.id !== g.suggestedKeepId : false)));
+    renderContent();
+  };
+  API.dupPreview = function (action) {
+    const ids = DUP.groups.flatMap((g) => g.files).filter((f) => DUP.sel[f.id]).map((f) => f.id);
+    // The backend refuses a whole group too (E_INVALID_INPUT with details.groupId).
+    if (DUP.groups.some((g) => g.files.every((f) => DUP.sel[f.id]))) {
+      return modal(`<div class="mh"><div style="font-size:24px">✋</div><h2>Keep at least one copy</h2></div><div class="mb">In at least one group every copy is selected. FilePorter won’t remove the last copy of a file. Unselect one copy in each red group.</div><div class="mf"><button class="btn pri" onclick="closeModal()">OK</button></div>`);
+    }
+    preview(() => call('duplicates_preview', { scanId: LS.summary.scanId, fileIds: ids, action }));
+  };
+
+  // ----------------------------------------------------------------- rules
+  const RULES = { list: null };
+  const COND = {
+    nameContains: { label: 'name contains', hint: 'invoice, receipt', list: true },
+    nameStartsWith: { label: 'name starts with', hint: 'Screenshot', list: true },
+    extension: { label: 'extension is', hint: 'dmg, exe, msi', list: true },
+    olderThan: { label: 'is older than (days)', hint: '30' },
+    largerThan: { label: 'is larger than (MB)', hint: '100' },
+  };
+  function condText(c) {
+    const m = COND[c.type];
+    if (!m) return c.type;
+    if (m.list) return `${m.label[0].toUpperCase() + m.label.slice(1)} “${c.values.join(', ')}”`;
+    return c.type === 'olderThan' ? `Older than ${c.days} days` : `Larger than ${fmt(c.bytes)}`;
+  }
+  function actText(a) {
+    if (a.type === 'rename') return `Rename to “${a.pattern}”`;
+    const f = LS.folders.find((x) => x.id === a.destFolderId);
+    return `${a.type === 'copy' ? 'Copy' : 'Move'} to ${pathOf([f ? f.displayName : '(folder removed)', ...a.destination], '')}`;
+  }
+  async function refreshRules() {
+    if (!LS.folders.length) await refreshFolders();
+    RULES.list = await call('rules_list');
+  }
+  P.rules.render = function () {
+    if (RULES.list === null) {
+      refreshRules().then(renderContent).catch(showError);
+      return '<p class="muted">Loading rules…</p>';
+    }
+    if (!RULES.list.length) return emptyBox('⚙️', 'No rules yet', 'Rules let you say things like “move invoices into Finance”. You’ll always see a preview first.', '<button class="btn pri" onclick="LIVEFP.ruleEdit()">Create your first rule</button>');
+    const scanned = LS.summary ? `Preview runs on your last scan of <b>${esc(LS.summary.folderName)}</b>.` : 'Scan a folder to preview a rule.';
+    return `<div class="row" style="margin-bottom:14px"><button class="btn pri" onclick="LIVEFP.ruleEdit()">＋ New rule</button><span style="flex:1"></span><span class="small muted">${scanned}</span></div>
+      <div class="card" style="padding:0"><table><thead><tr><th style="width:60px">On</th><th>Rule</th><th>When</th><th>Then</th><th style="width:250px"></th></tr></thead><tbody>
+      ${RULES.list.map((r) => `<tr><td><button class="toggle ${r.enabled ? 'on' : ''}" aria-pressed="${r.enabled}" aria-label="Enable ${esc(r.name)}" onclick="LIVEFP.ruleToggle('${esc(r.id)}')"></button></td><td><b>${esc(r.name)}</b></td><td class="small">${r.conditions.map((c) => esc(condText(c))).join(' and ')}</td><td class="small">${esc(actText(r.action))}</td>
+      <td><div class="row" style="justify-content:flex-end"><button class="btn sm" onclick="LIVEFP.ruleEdit('${esc(r.id)}')">Edit</button><button class="btn sm pri" ${r.enabled && LS.summary ? '' : 'disabled'} onclick="LIVEFP.rulePreview('${esc(r.id)}')">Preview & apply</button></div></td></tr>`).join('')}
+      </tbody></table></div>`;
+  };
+  API.ruleToggle = async function (id) {
+    const r = RULES.list.find((x) => x.id === id);
+    try {
+      await call('rules_save', { ...r, enabled: !r.enabled });
+      await refreshRules();
+      renderContent();
+    } catch (e) {
+      showError(e);
+    }
+  };
+  API.ruleEdit = function (id) {
+    const r = (RULES.list || []).find((x) => x.id === id);
+    const c = r ? r.conditions[0] : { type: 'nameContains', values: [] };
+    const a = r ? r.action : { type: 'move', destFolderId: S.scan.folderId || '', destination: [] };
+    const cval = c.values ? c.values.join(', ') : c.type === 'olderThan' ? c.days : Math.round(c.bytes / 1e6);
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+    const folders = LS.folders.filter((f) => f.available).map((f) => opt(f.id, f.path, a.destFolderId)).join('');
+    modal(`<div class="mh"><h2>${r ? 'Edit rule' : 'New rule'}</h2></div><div class="mb">
+      <div class="fld"><label>Rule name</label><input type="text" id="rn" value="${esc(r ? r.name : '')}" placeholder="e.g. Receipts to Finance" data-focus></div>
+      <div class="fld"><label>When a file…</label><div class="row"><select id="rc">${Object.entries(COND).map(([k, m]) => opt(k, m.label, c.type)).join('')}</select><input type="text" id="rv" value="${esc(String(cval))}" placeholder="invoice"></div></div>
+      <div class="fld"><label>Then…</label><div class="row"><select id="ra" onchange="LIVEFP.ruleAct(this.value)">${opt('move', 'Move to', a.type)}${opt('copy', 'Copy to', a.type)}${opt('rename', 'Rename using pattern', a.type)}</select></div></div>
+      <div class="fld" id="rdest" style="${a.type === 'rename' ? 'display:none' : ''}"><label>Destination</label><div class="row"><select id="rf">${folders || '<option value="">Add a folder in Settings first</option>'}</select><input type="text" id="rd" value="${esc((a.destination || []).join(' / '))}" placeholder="Finance / Receipts"></div><p class="small muted">A granted folder, then subfolders inside it (created when needed).</p></div>
+      <div class="fld" id="rpat" style="${a.type === 'rename' ? '' : 'display:none'}"><label>Pattern</label><input type="text" id="rp" value="${esc(a.pattern || '{date} {name}')}"><p class="small muted">Use {name}, {ext}, {date} (yyyy-mm-dd) and {n} (1, 2, 3…). The extension is kept if you leave out {ext}.</p></div>
+      <p id="rerr" class="small" style="color:var(--err);display:none"></p></div>
+      <div class="mf">${r ? `<button class="btn" style="margin-right:auto;color:var(--err)" onclick="LIVEFP.ruleDelete('${esc(r.id)}')">Delete rule</button>` : ''}<button class="btn" onclick="closeModal()">Cancel</button><button class="btn pri" onclick="LIVEFP.ruleSave(${r ? `'${esc(r.id)}'` : ''})">Save rule</button></div>`);
+  };
+  API.ruleAct = function (v) {
+    document.getElementById('rdest').style.display = v === 'rename' ? 'none' : '';
+    document.getElementById('rpat').style.display = v === 'rename' ? '' : 'none';
+  };
+  API.ruleSave = async function (id) {
+    const $v = (x) => document.getElementById(x).value.trim();
+    const type = $v('rc'), raw = $v('rv'), act = $v('ra');
+    const cond = COND[type].list
+      ? { type, values: raw.split(',').map((x) => x.trim()).filter(Boolean) }
+      : type === 'olderThan' ? { type, days: Math.max(0, parseInt(raw, 10) || 0) } : { type, bytes: Math.round((parseFloat(raw) || 0) * 1e6) };
+    const action = act === 'rename' ? { type: 'rename', pattern: $v('rp') } : { type: act, destFolderId: $v('rf'), destination: $v('rd').split(/\s*[\/›\\]\s*/).filter(Boolean) };
+    const err = document.getElementById('rerr');
+    if (COND[type].list && !cond.values.length) {
+      err.textContent = 'Enter at least one value for the condition.';
+      err.style.display = 'block';
+      return;
+    }
+    const prev = (RULES.list || []).find((x) => x.id === id);
+    try {
+      await call('rules_save', { ...(id ? { id } : {}), name: $v('rn'), enabled: prev ? prev.enabled : true, conditions: [cond], action });
+      closeModal();
+      await refreshRules();
+      render();
+      toast('Rule saved. Use “Preview & apply” to run it.');
+    } catch (e) {
+      if (e.code === 'E_INVALID_INPUT' || e.code === 'E_PATH_NOT_ALLOWED') {
+        err.textContent = e.message;
+        err.style.display = 'block';
+      } else showError(e);
+    }
+  };
+  API.ruleDelete = async function (id) {
+    try {
+      await call('rules_delete', { id });
+    } catch (e) {
+      if (e.code !== 'E_NOT_FOUND') return showError(e);
+    }
+    closeModal();
+    await refreshRules().catch(showError);
+    render();
+    toast('Rule deleted');
+  };
+  API.rulePreview = function (id) {
+    if (!LS.summary) return toast('Scan a folder first.');
+    preview(() => call('rules_preview', { ruleId: id, scanId: LS.summary.scanId, conflictPolicy: ORG.policy }));
   };
 
   // ------------------------------------------------------------- settings
@@ -780,6 +963,8 @@
     <button class="btn" onclick="LIVEFP.addManual()">Add</button></div></div>`;
 
   P.devices.head = () => '';
+  P.duplicates.head = () => '';
+  P.rules.head = () => '';
   P.devices.render = function () {
     const blocked = SH.blocked
       ? `<div class="banner err">🧱 <div><b>Discovery isn’t working on this network.</b> ${esc(SH.blocked.message)}<div class="row" style="margin-top:8px"><button class="btn sm" onclick="LIVEFP.rescan()">Try again</button></div><div class="small" style="opacity:.8;margin-top:5px">${esc(SH.blocked.code)}</div></div></div>`

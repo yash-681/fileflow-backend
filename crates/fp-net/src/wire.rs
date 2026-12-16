@@ -153,6 +153,50 @@ pub fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
 mod tests {
     use super::*;
 
+    /// Garbage, truncated and oversized frames are errors, never panics or
+    /// huge allocations.
+    #[tokio::test]
+    async fn hostile_frames_are_rejected() {
+        // Simple deterministic PRNG so failures reproduce.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..2000 {
+            let len = (next() % 300) as usize;
+            let body: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+            frame.extend_from_slice(&body);
+            if round % 3 == 0 {
+                frame.truncate((next() as usize) % (frame.len() + 1)); // cut short
+            }
+            let _ = read_msg(&mut &frame[..]).await; // must not panic
+        }
+        // A length over the limit is refused before reading the body.
+        let huge = ((MAX_FRAME as u32) + 1).to_be_bytes();
+        assert!(read_msg(&mut &huge[..]).await.is_err());
+        let max = u32::MAX.to_be_bytes();
+        assert!(read_msg(&mut &max[..]).await.is_err());
+        // Valid frames still round-trip after all that.
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &Msg::Done { failed: vec![1, 2] })
+            .await
+            .unwrap();
+        assert!(matches!(
+            read_msg(&mut &buf[..]).await,
+            Ok(Msg::Done { .. })
+        ));
+        // A valid frame with bytes flipped is an error or a different, valid message.
+        for i in 0..buf.len() {
+            let mut b = buf.clone();
+            b[i] ^= 0xFF;
+            let _ = read_msg(&mut &b[..]).await;
+        }
+    }
+
     #[tokio::test]
     async fn round_trip_and_limits() {
         let (mut a, mut b) = tokio::io::duplex(1 << 20);

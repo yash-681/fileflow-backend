@@ -73,15 +73,7 @@ fn default_trash() -> Arc<fp_organize::apply::TrashFn<'static>> {
     match std::env::var_os("FILEPORTER_TRASH_DIR") {
         Some(dir) => {
             let dir = std::path::PathBuf::from(dir);
-            Arc::new(move |p: &Path| {
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let name = p.file_name().ok_or("no file name")?;
-                let mut dst = dir.join(name);
-                if dst.exists() {
-                    dst = fp_fs::ops::unique_name(&dst, 1, &|_| false);
-                }
-                std::fs::rename(p, dst).map_err(|e| e.to_string())
-            })
+            Arc::new(move |p: &Path| fp_fs::trash::move_to_folder(&dir, p))
         }
         None => Arc::new(fp_fs::trash::move_to_trash),
     }

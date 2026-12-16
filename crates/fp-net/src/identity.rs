@@ -2,8 +2,13 @@
 //! created once. The device ID other computers pin is derived from the
 //! certificate, so it can't be claimed by anyone without the key.
 //!
-//! The key is stored in the app data folder, readable only by the user
-//! (0600 on macOS/Linux). Moving it to the OS keychain is a follow-up.
+//! The private key lives in the OS keychain (macOS Keychain, Windows
+//! Credential Manager) when `KeyStore::Keychain` is used, which the app does
+//! in release builds. Otherwise (debug builds, tests, Linux, or if the
+//! keychain is unavailable) it is a file in the app data folder readable
+//! only by the user (0600). A key file found when the keychain is in use is
+//! moved into the keychain and deleted. The certificate is public and always
+//! a file.
 
 use std::io;
 use std::path::Path;
@@ -19,8 +24,82 @@ pub struct Identity {
     pub device_id: String,
 }
 
+/// Where the private key is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyStore {
+    /// A 0600 file next to the certificate.
+    File,
+    /// The OS keychain, under this service name (one entry per data folder).
+    Keychain { service: String },
+}
+
+fn keychain_entry(service: &str) -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(service, "device-identity-key")
+}
+
 impl Identity {
-    /// Load the identity from `dir`, creating it on first run.
+    /// Load the identity, creating it on first run, with the key where
+    /// `store` says (falling back to a file if the keychain fails).
+    pub fn load(dir: &Path, store: &KeyStore) -> io::Result<Self> {
+        let KeyStore::Keychain { service } = store else {
+            return Self::load_or_create(dir);
+        };
+        // Only macOS and Windows have a real keychain backend compiled in;
+        // elsewhere the keyring crate would keep the key in memory only.
+        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+            return Self::load_or_create(dir);
+        }
+        match Self::load_keychain(dir, service) {
+            Ok(id) => Ok(id),
+            Err(e) => {
+                tracing::warn!(error = %e, "keychain unavailable; keeping the device key in a file");
+                Self::load_or_create(dir)
+            }
+        }
+    }
+
+    fn load_keychain(dir: &Path, service: &str) -> Result<Self, String> {
+        let entry = keychain_entry(service).map_err(|e| e.to_string())?;
+        let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
+        let cert = std::fs::read(&cert_path).ok();
+        match (entry.get_secret(), cert) {
+            (Ok(key), Some(cert)) => {
+                // A leftover file from before the move: remove it.
+                let _ = std::fs::remove_file(&key_path);
+                return Ok(Self::from_der(cert, key));
+            }
+            (Err(keyring::Error::NoEntry), Some(cert)) => {
+                if let Ok(key) = std::fs::read(&key_path) {
+                    entry.set_secret(&key).map_err(|e| e.to_string())?;
+                    if entry.get_secret().ok().as_deref() == Some(&key[..]) {
+                        let _ = std::fs::remove_file(&key_path);
+                        tracing::info!("moved the device key into the keychain");
+                    }
+                    return Ok(Self::from_der(cert, key));
+                }
+            }
+            (Err(keyring::Error::NoEntry), None) | (Ok(_), None) => {}
+            (Err(e), _) => return Err(e.to_string()),
+        }
+        // First run (or the certificate is gone): new identity.
+        let id = Self::generate();
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        entry
+            .set_secret(id.key.secret_pkcs8_der())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&cert_path, id.cert.as_ref()).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&key_path);
+        Ok(id)
+    }
+
+    /// Remove the keychain entry (tests, or resetting the device identity).
+    pub fn forget_keychain(service: &str) {
+        if let Ok(e) = keychain_entry(service) {
+            let _ = e.delete_credential();
+        }
+    }
+
+    /// Load the identity from `dir` (key in a file), creating it on first run.
     pub fn load_or_create(dir: &Path) -> io::Result<Self> {
         let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
         if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
@@ -101,6 +180,34 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Uses the real OS keychain; run by hand:
+    /// `cargo test -p fp-net keychain -- --ignored`.
+    #[test]
+    #[ignore]
+    fn keychain_store_migrates_and_reloads() {
+        let d = tempfile::tempdir().unwrap();
+        let service = format!("FilePorter test {}", std::process::id());
+        let ks = KeyStore::Keychain {
+            service: service.clone(),
+        };
+        // An identity created before the keychain was used.
+        let old = Identity::load_or_create(d.path()).unwrap();
+        assert!(d.path().join(KEY_FILE).exists());
+        let moved = Identity::load(d.path(), &ks).unwrap();
+        assert_eq!(
+            moved.device_id, old.device_id,
+            "same identity after the move"
+        );
+        assert!(
+            !d.path().join(KEY_FILE).exists(),
+            "key file removed once in the keychain"
+        );
+        let again = Identity::load(d.path(), &ks).unwrap();
+        assert_eq!(again.device_id, old.device_id);
+        assert_eq!(again.key.secret_pkcs8_der(), old.key.secret_pkcs8_der());
+        Identity::forget_keychain(&service);
+    }
 
     #[test]
     fn created_once_then_reloaded_with_private_key_file() {

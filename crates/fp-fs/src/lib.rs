@@ -6,10 +6,12 @@
 
 pub mod categorize;
 pub mod guard;
+pub mod hash;
 pub mod ops;
 pub mod platform;
 pub mod reveal;
 pub mod scan;
+pub mod thumbnail;
 
 pub use categorize::kind_for_extension;
 pub use guard::{GuardError, PathGuard};

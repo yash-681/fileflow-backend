@@ -9,6 +9,7 @@ pub mod files;
 pub mod folders;
 mod migrations;
 pub mod ops;
+pub mod rules;
 pub mod scans;
 pub mod settings;
 pub mod transfers;
@@ -41,6 +42,9 @@ impl From<StoreError> for AppError {
 pub type StoreResult<T> = Result<T, StoreError>;
 
 /// Handle to the database. Cheap to share behind an `Arc`.
+/// Largest WAL file kept between checkpoints.
+const JOURNAL_LIMIT: i64 = 8 * 1024 * 1024;
+
 pub struct Store {
     conn: Mutex<Connection>,
     path: Option<PathBuf>,
@@ -63,17 +67,60 @@ impl Store {
 
     fn init(mut conn: Connection, path: Option<PathBuf>) -> StoreResult<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        let mut convert = false;
         if path.is_some() {
+            // Give space back as scans are replaced (a new database picks this
+            // up before its first table; an older one is converted below).
+            let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+            if auto_vacuum != 2 {
+                conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+                let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                convert = version > 0;
+            }
             // WAL keeps readers unblocked while the executor writes journal rows.
             conn.pragma_update(None, "journal_mode", "WAL")?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
+            // Truncate the WAL file after checkpoints instead of keeping its
+            // largest size forever.
+            conn.pragma_update(None, "journal_size_limit", JOURNAL_LIMIT)?;
+            conn.pragma_update(None, "temp_store", "MEMORY")?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrations::run(&mut conn)?;
-        Ok(Self {
+        if convert {
+            // One-off rewrite of a database created before auto-vacuum.
+            // The rebuilt copy goes to a temporary file, not memory: with
+            // temp_store=MEMORY a 200 MB database peaked the app at ~230 MB.
+            conn.execute_batch("PRAGMA temp_store = FILE; VACUUM; PRAGMA temp_store = MEMORY;")?;
+            tracing::info!("database compacted and switched to incremental auto-vacuum");
+        }
+        let store = Self {
             conn: Mutex::new(conn),
             path,
-        })
+        };
+        store.compact();
+        Ok(store)
+    }
+
+    /// Return free pages to the OS and shrink the WAL. Cheap; called after
+    /// large deletes (a scan replacing the previous one, an aborted scan).
+    pub fn compact(&self) {
+        if self.path.is_none() {
+            return;
+        }
+        let conn = self.conn();
+        // incremental_vacuum frees pages as it is stepped: run it to the end.
+        let res = conn
+            .prepare("PRAGMA incremental_vacuum")
+            .and_then(|mut st| {
+                let mut rows = st.query([])?;
+                while rows.next()?.is_some() {}
+                Ok(())
+            })
+            .and_then(|_| conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())));
+        if let Err(e) = res {
+            tracing::debug!(error = %e, "compact skipped");
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {

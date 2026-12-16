@@ -34,13 +34,23 @@ macro_rules! app_handlers {
             $crate::commands::files::scans_latest,
             $crate::commands::files::files_list,
             $crate::commands::files::files_get_metadata,
+            $crate::commands::files::files_thumbnail,
             $crate::commands::files::files_reveal,
             $crate::commands::organize::categories_summary,
             $crate::commands::organize::categorize_preview,
             $crate::commands::organize::operation_apply,
+            $crate::commands::organize::operation_apply_selected,
             $crate::commands::organize::history_list,
             $crate::commands::organize::operation_detail,
+            $crate::commands::organize::plan_actions,
             $crate::commands::organize::operation_undo,
+            $crate::commands::organize::duplicates_find,
+            $crate::commands::organize::duplicates_list,
+            $crate::commands::organize::duplicates_preview,
+            $crate::commands::organize::rules_list,
+            $crate::commands::organize::rules_save,
+            $crate::commands::organize::rules_delete,
+            $crate::commands::organize::rules_preview,
             $crate::commands::sharing::devices_discover_start,
             $crate::commands::sharing::devices_discover_stop,
             $crate::commands::sharing::devices_list,
@@ -71,11 +81,11 @@ fn start_sharing<R: tauri::Runtime>(
     state: &AppState,
     data_dir: &std::path::Path,
 ) -> Option<fp_net::Node> {
-    let name = state
+    let settings = state
         .store
         .settings_get(&state.default_settings)
-        .map(|s| s.device_name)
-        .unwrap_or_else(|_| state.default_settings.device_name.clone());
+        .unwrap_or_else(|_| state.default_settings.clone());
+    let name = settings.device_name.clone();
     let downloads_dir = app
         .path()
         .download_dir()
@@ -84,8 +94,22 @@ fn start_sharing<R: tauri::Runtime>(
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(fp_net::DEFAULT_PORT);
+    // The keychain in release builds. Debug builds (rebuilt often, so macOS
+    // would ask for keychain access after each build) and extra test
+    // instances use a 0600 file unless FILEPORTER_KEYCHAIN=1.
+    let use_keychain = std::env::var("FILEPORTER_KEYCHAIN")
+        .map(|v| v == "1")
+        .unwrap_or(!cfg!(debug_assertions) && std::env::var_os("FILEPORTER_DATA_DIR").is_none());
+    let key_store = if use_keychain {
+        fp_net::KeyStore::Keychain {
+            service: format!("FilePorter device key ({})", data_dir.display()),
+        }
+    } else {
+        fp_net::KeyStore::File
+    };
     let cfg = fp_net::NodeConfig {
         data_dir: data_dir.to_path_buf(),
+        key_store,
         store: state.store.clone(),
         events: std::sync::Arc::new(events::TauriSink(app.clone())),
         name,
@@ -93,6 +117,7 @@ fn start_sharing<R: tauri::Runtime>(
         port,
         downloads_dir,
         discovery: true,
+        discoverable: settings.discoverable,
         trash: fp_net::Trash::System,
     };
     match tauri::async_runtime::block_on(fp_net::Node::start(cfg)) {

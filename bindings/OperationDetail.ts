@@ -5,4 +5,8 @@ import type { OperationSummary } from "./OperationSummary";
 /**
  * `operation_detail` response.
  */
-export type OperationDetail = { summary: OperationSummary, items: Array<OperationItem>, };
+export type OperationDetail = { summary: OperationSummary,
+/**
+ * One page of the operation's files (see `OperationDetailRequest`).
+ */
+items: Array<OperationItem>, nextCursor?: string, };

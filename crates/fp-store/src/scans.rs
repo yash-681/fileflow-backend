@@ -81,11 +81,29 @@ impl Store {
                 counts.skipped
             ],
         )?;
+        // Incremental hashing: a file at the same path with the same size and
+        // modified time as in the previous scan keeps its content hash, so
+        // the next duplicate check doesn't read it again. (The check still
+        // confirms size and modified time on disk before trusting it.)
+        tx.execute(
+            "UPDATE files AS n SET content_hash = o.content_hash, hashed_at = o.hashed_at,
+                    partial_hash = o.partial_hash
+             FROM (SELECT f.rel_path, f.size_bytes, f.modified_at, f.content_hash, f.hashed_at, f.partial_hash
+                   FROM files f JOIN scans s ON s.id = f.scan_id
+                   WHERE s.folder_id = (SELECT folder_id FROM scans WHERE id = ?1) AND s.id <> ?1
+                     AND (f.content_hash IS NOT NULL OR f.partial_hash IS NOT NULL)
+                     AND f.removed_at IS NULL) AS o
+             WHERE n.scan_id = ?1 AND n.rel_path = o.rel_path AND n.size_bytes = o.size_bytes
+               AND n.modified_at = o.modified_at AND n.removed_at IS NULL",
+            params![scan_id],
+        )?;
         tx.execute(
             "DELETE FROM scans WHERE folder_id = (SELECT folder_id FROM scans WHERE id = ?1) AND id <> ?1",
             params![scan_id],
         )?;
         tx.commit()?;
+        drop(conn);
+        self.compact();
         Ok(())
     }
 
@@ -99,6 +117,8 @@ impl Store {
             params![scan_id, status.as_str(), fp_core::time::now()],
         )?;
         tx.commit()?;
+        drop(conn);
+        self.compact();
         Ok(())
     }
 

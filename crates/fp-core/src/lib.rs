@@ -16,7 +16,7 @@ pub use error::{AppError, AppResult, ErrorCode};
 
 /// Version of the command/event contract. Bump on every breaking DTO change
 /// and record it in `docs/contracts/CHANGELOG.md`.
-pub const CONTRACT_VERSION: &str = "0.4.0";
+pub const CONTRACT_VERSION: &str = "0.6.0";
 
 /// Version of the device-to-device wire protocol (sharing).
 pub const PROTOCOL_VERSION: u32 = 1;

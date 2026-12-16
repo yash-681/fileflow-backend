@@ -1,0 +1,58 @@
+{
+  "command": "plan_actions",
+  "cases": [
+    {
+      "name": "success",
+      "request": {
+        "planId": "plan-c41f0a77",
+        "cursor": "o100",
+        "limit": 100
+      },
+      "response": {
+        "items": [
+          {
+            "actionId": "a1",
+            "action": "move",
+            "fileId": "file-01",
+            "name": "Q3 Board Deck.pptx",
+            "from": "/Users/alex/Downloads/Work/Q3 Board Deck.pptx",
+            "to": "/Users/alex/Downloads/Documents/Q3 Board Deck.pptx",
+            "sizeBytes": 8400000
+          }
+        ],
+        "nextCursor": "o200"
+      }
+    },
+    {
+      "name": "last_page",
+      "request": {
+        "planId": "plan-c41f0a77",
+        "cursor": "o200"
+      },
+      "response": {
+        "items": [
+          {
+            "actionId": "a1",
+            "action": "move",
+            "fileId": "file-01",
+            "name": "Q3 Board Deck.pptx",
+            "from": "/Users/alex/Downloads/Work/Q3 Board Deck.pptx",
+            "to": "/Users/alex/Downloads/Documents/Q3 Board Deck.pptx",
+            "sizeBytes": 8400000
+          }
+        ]
+      }
+    },
+    {
+      "name": "expired",
+      "request": {
+        "planId": "plan-0000"
+      },
+      "error": {
+        "code": "E_NOT_FOUND",
+        "message": "This preview has expired. Preview the changes again.",
+        "retryable": false
+      }
+    }
+  ]
+}

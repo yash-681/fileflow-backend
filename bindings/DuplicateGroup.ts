@@ -4,15 +4,26 @@ import type { FileItem } from "./FileItem";
 /**
  * A set of files with identical content (same size and BLAKE3 hash).
  */
-export type DuplicateGroup = { groupId: string, 
+export type DuplicateGroup = { groupId: string,
 /**
  * BLAKE3 hex digest shared by every file in the group.
  */
-contentHash: string, sizeBytes: number, files: Array<FileItem>, 
+contentHash: string, sizeBytes: number,
 /**
- * The copy suggested to keep (oldest by default). Always one per group.
+ * The suggested copy first, then by path. At most
+ * [`DUPLICATE_GROUP_FILES`] in `duplicates_list`; `fileCount` is the
+ * group's real size.
  */
-suggestedKeepId: string, 
+files: Array<FileItem>,
+/**
+ * Copies in the group (may be more than `files.len()`).
+ */
+fileCount: number,
+/**
+ * The copy suggested to keep (oldest by default). Always one per group,
+ * and always included in `files`.
+ */
+suggestedKeepId: string,
 /**
  * Space freed by removing every copy except one.
  */

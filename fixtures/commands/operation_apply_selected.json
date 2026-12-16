@@ -1,0 +1,29 @@
+{
+  "command": "operation_apply_selected",
+  "cases": [
+    {
+      "name": "success",
+      "request": {
+        "planId": "plan-c41f0a77",
+        "actionIds": ["a1", "a3"],
+        "confirmReplace": false
+      },
+      "response": {
+        "operationId": "op-7f21a9c0"
+      }
+    },
+    {
+      "name": "invalid_selection",
+      "request": {
+        "planId": "plan-c41f0a77",
+        "actionIds": [],
+        "confirmReplace": false
+      },
+      "error": {
+        "code": "E_INVALID_INPUT",
+        "message": "Select at least one categorization suggestion.",
+        "retryable": false
+      }
+    }
+  ]
+}

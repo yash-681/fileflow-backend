@@ -1,8 +1,8 @@
 //! Scan job: walks a granted folder, stores file rows in batches and emits
 //! `scan://progress`, then `scan://completed` or `op://completed`.
 
-use std::cell::RefCell;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use fp_core::dto::OperationStatus;
@@ -16,7 +16,12 @@ use tokio_util::sync::CancellationToken;
 use crate::events::{emit, EventSink};
 use crate::jobs::Throttle;
 
-const BATCH: usize = 500;
+/// Rows written per database transaction. Benchmarked in `scan_bench`.
+pub(crate) static BATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(5000);
+
+fn batch_size() -> usize {
+    BATCH.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub struct ScanJob<'a> {
     pub scan_id: &'a str,
@@ -32,9 +37,7 @@ pub fn run(store: &Store, sink: &dyn EventSink, job: ScanJob<'_>, token: &Cancel
         include_hidden: job.include_hidden,
         ..Default::default()
     };
-    let mut batch: Vec<ScannedFile> = Vec::with_capacity(BATCH);
-    // A database failure also stops the walk (checked like a cancellation).
-    let store_err: RefCell<Option<fp_store::StoreError>> = RefCell::new(None);
+    let batch_len = batch_size();
     let mut throttle = Throttle::default();
 
     let progress = |stats: &ScanStats| ScanProgress {
@@ -45,36 +48,56 @@ pub fn run(store: &Store, sink: &dyn EventSink, job: ScanJob<'_>, token: &Cancel
         total: None,
     };
 
-    let result = {
-        let is_cancelled = || token.is_cancelled() || store_err.borrow().is_some();
-        let mut on_file = |f: ScannedFile| {
-            batch.push(f);
-            if batch.len() >= BATCH {
-                if let Err(e) = store.files_insert(job.scan_id, &batch) {
-                    *store_err.borrow_mut() = Some(e);
+    // Two-stage pipeline: this thread writes batches to the database while a
+    // walker thread reads the next ones from disk. The channel holds at most
+    // two batches, so memory stays bounded (a few thousand rows) whichever
+    // side is slower. A database error stops the walker.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<ScannedFile>>(2);
+    let stop = AtomicBool::new(false);
+    let mut store_err: Option<fp_store::StoreError> = None;
+    let result = std::thread::scope(|scope| {
+        let (stop, progress, opts) = (&stop, &progress, &opts);
+        let walker = scope.spawn(move || {
+            let is_cancelled = || token.is_cancelled() || stop.load(Ordering::Relaxed);
+            let mut batch: Vec<ScannedFile> = Vec::with_capacity(batch_len);
+            let mut on_file = |f: ScannedFile| {
+                batch.push(f);
+                if batch.len() >= batch_len {
+                    let full = std::mem::replace(&mut batch, Vec::with_capacity(batch_len));
+                    // Fails only if the writer stopped; `stop` ends the walk.
+                    let _ = tx.send(full);
                 }
-                batch.clear();
+            };
+            let mut on_progress = |stats: &ScanStats| {
+                if throttle.ready() {
+                    emit(sink, events::SCAN_PROGRESS, &progress(stats));
+                }
+            };
+            let result = fp_fs::scan(
+                job.root,
+                opts,
+                &is_cancelled,
+                &mut on_file,
+                &mut on_progress,
+            );
+            if result.is_ok() && !batch.is_empty() {
+                let _ = tx.send(batch);
             }
-        };
-        let mut on_progress = |stats: &ScanStats| {
-            if throttle.ready() {
-                emit(sink, events::SCAN_PROGRESS, &progress(stats));
+            result
+        });
+        for batch in rx {
+            if store_err.is_some() {
+                continue; // drain so the walker never blocks
             }
-        };
-        fp_fs::scan(
-            job.root,
-            &opts,
-            &is_cancelled,
-            &mut on_file,
-            &mut on_progress,
-        )
-    };
-    if result.is_ok() && !batch.is_empty() {
-        if let Err(e) = store.files_insert(job.scan_id, &batch) {
-            *store_err.borrow_mut() = Some(e);
+            if let Err(e) = store.files_insert(job.scan_id, &batch) {
+                store_err = Some(e);
+                stop.store(true, Ordering::Relaxed);
+            }
         }
-    }
-    let store_err = store_err.into_inner();
+        walker
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    });
 
     let elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
     match (result, store_err) {

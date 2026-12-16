@@ -6,48 +6,109 @@
       "request": {
         "scanId": "scan-5b10e2d4"
       },
-      "response": [
-        {
-          "groupId": "dup-1",
-          "contentHash": "9f2c4e1ab07d3c58e6b2d40f8a1c9e7b5d3f2a1c0e9b8d7f6a5c4b3a2e1d0f9c",
-          "sizeBytes": 3100000,
-          "files": [
-            {
-              "id": "file-02",
-              "name": "IMG_4021.HEIC",
-              "path": "/Users/alex/Downloads/IMG_4021.HEIC",
-              "location": [],
-              "extension": "heic",
-              "sizeBytes": 3100000,
-              "modifiedAt": "2026-11-28T17:40:00Z",
-              "fileKind": "image",
-              "isPlaceholder": false,
-              "isSymlink": false
-            },
-            {
-              "id": "file-03",
-              "name": "IMG_4021 (1).HEIC",
-              "path": "/Users/alex/Downloads/IMG_4021 (1).HEIC",
-              "location": [],
-              "extension": "heic",
-              "sizeBytes": 3100000,
-              "modifiedAt": "2026-12-01T09:02:00Z",
-              "fileKind": "image",
-              "isPlaceholder": false,
-              "isSymlink": false
-            }
-          ],
-          "suggestedKeepId": "file-02",
-          "recoverableBytes": 3100000
-        }
-      ]
+      "response": {
+        "items": [
+          {
+            "groupId": "dup-1",
+            "contentHash": "9f2c4e1ab07d3c58e6b2d40f8a1c9e7b5d3f2a1c0e9b8d7f6a5c4b3a2e1d0f9c",
+            "sizeBytes": 3100000,
+            "files": [
+              {
+                "id": "file-02",
+                "name": "IMG_4021.HEIC",
+                "path": "/Users/alex/Downloads/IMG_4021.HEIC",
+                "location": [],
+                "extension": "heic",
+                "sizeBytes": 3100000,
+                "modifiedAt": "2026-11-28T17:40:00Z",
+                "fileKind": "image",
+                "isPlaceholder": false,
+                "isSymlink": false
+              },
+              {
+                "id": "file-03",
+                "name": "IMG_4021 (1).HEIC",
+                "path": "/Users/alex/Downloads/IMG_4021 (1).HEIC",
+                "location": [],
+                "extension": "heic",
+                "sizeBytes": 3100000,
+                "modifiedAt": "2026-12-01T09:02:00Z",
+                "fileKind": "image",
+                "isPlaceholder": false,
+                "isSymlink": false
+              }
+            ],
+            "suggestedKeepId": "file-02",
+            "recoverableBytes": 3100000,
+            "fileCount": 2
+          }
+        ],
+        "groupCount": 1,
+        "fileCount": 2,
+        "recoverableBytes": 3100000
+      }
+    },
+    {
+      "name": "next_page",
+      "request": {
+        "scanId": "scan-5b10e2d4",
+        "cursor": "o50",
+        "limit": 50
+      },
+      "response": {
+        "items": [
+          {
+            "groupId": "dup-1",
+            "contentHash": "9f2c4e1ab07d3c58e6b2d40f8a1c9e7b5d3f2a1c0e9b8d7f6a5c4b3a2e1d0f9c",
+            "sizeBytes": 3100000,
+            "files": [
+              {
+                "id": "file-02",
+                "name": "IMG_4021.HEIC",
+                "path": "/Users/alex/Downloads/IMG_4021.HEIC",
+                "location": [],
+                "extension": "heic",
+                "sizeBytes": 3100000,
+                "modifiedAt": "2026-11-28T17:40:00Z",
+                "fileKind": "image",
+                "isPlaceholder": false,
+                "isSymlink": false
+              },
+              {
+                "id": "file-03",
+                "name": "IMG_4021 (1).HEIC",
+                "path": "/Users/alex/Downloads/IMG_4021 (1).HEIC",
+                "location": [],
+                "extension": "heic",
+                "sizeBytes": 3100000,
+                "modifiedAt": "2026-12-01T09:02:00Z",
+                "fileKind": "image",
+                "isPlaceholder": false,
+                "isSymlink": false
+              }
+            ],
+            "suggestedKeepId": "file-02",
+            "recoverableBytes": 3100000,
+            "fileCount": 2
+          }
+        ],
+        "nextCursor": "o100",
+        "groupCount": 32618,
+        "fileCount": 125100,
+        "recoverableBytes": 1600313388
+      }
     },
     {
       "name": "no_duplicates",
       "request": {
         "scanId": "scan-5b10e2d4"
       },
-      "response": []
+      "response": {
+        "items": [],
+        "groupCount": 0,
+        "fileCount": 0,
+        "recoverableBytes": 0
+      }
     }
   ]
 }

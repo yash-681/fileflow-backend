@@ -27,6 +27,40 @@ pub enum Found {
 
 pub struct Discovery {
     daemon: ServiceDaemon,
+    ad: Advert,
+}
+
+/// What this device advertises, kept so it can be re-registered after a
+/// rename or hidden and shown again.
+struct Advert {
+    device_id: String,
+    host: String,
+    name: String,
+    os: Os,
+    port: u16,
+    visible: bool,
+}
+
+impl Advert {
+    fn info(&self) -> Result<ServiceInfo, AppError> {
+        let v = fp_core::PROTOCOL_VERSION.to_string();
+        let props = [
+            ("id", self.device_id.as_str()),
+            ("name", self.name.as_str()),
+            ("os", os_tag(self.os)),
+            ("v", v.as_str()),
+        ];
+        Ok(ServiceInfo::new(
+            SERVICE_TYPE,
+            &self.device_id,
+            &self.host,
+            "",
+            self.port,
+            &props[..],
+        )
+        .map_err(blocked)?
+        .enable_addr_auto())
+    }
 }
 
 fn os_tag(os: Os) -> &'static str {
@@ -65,20 +99,21 @@ impl Discovery {
         name: &str,
         os: Os,
         port: u16,
+        visible: bool,
         on: impl Fn(Found) + Send + 'static,
     ) -> Result<Self, AppError> {
         let daemon = ServiceDaemon::new().map_err(blocked)?;
-        let host = format!("fp-{}.local.", &device_id[..12.min(device_id.len())]);
-        let props = [
-            ("id", device_id),
-            ("name", name),
-            ("os", os_tag(os)),
-            ("v", &fp_core::PROTOCOL_VERSION.to_string()),
-        ];
-        let info = ServiceInfo::new(SERVICE_TYPE, device_id, &host, "", port, &props[..])
-            .map_err(blocked)?
-            .enable_addr_auto();
-        daemon.register(info).map_err(blocked)?;
+        let ad = Advert {
+            device_id: device_id.to_string(),
+            host: format!("fp-{}.local.", &device_id[..12.min(device_id.len())]),
+            name: name.to_string(),
+            os,
+            port,
+            visible,
+        };
+        if visible {
+            daemon.register(ad.info()?).map_err(blocked)?;
+        }
         let events = daemon.browse(SERVICE_TYPE).map_err(blocked)?;
 
         let me = device_id.to_string();
@@ -126,7 +161,34 @@ impl Discovery {
                 }
             })
             .map_err(blocked)?;
-        Ok(Self { daemon })
+        Ok(Self { daemon, ad })
+    }
+
+    fn fullname(&self) -> String {
+        format!("{}.{}", self.ad.device_id, SERVICE_TYPE)
+    }
+
+    /// Stop or start advertising this device. Browsing for others goes on.
+    pub fn set_visible(&mut self, visible: bool) -> Result<(), AppError> {
+        if visible == self.ad.visible {
+            return Ok(());
+        }
+        self.ad.visible = visible;
+        if visible {
+            self.daemon.register(self.ad.info()?).map_err(blocked)?;
+        } else {
+            let _ = self.daemon.unregister(&self.fullname()).map_err(blocked)?;
+        }
+        Ok(())
+    }
+
+    /// Advertise a new name (re-registers, so others see it at once).
+    pub fn set_name(&mut self, name: &str) -> Result<(), AppError> {
+        self.ad.name = name.to_string();
+        if self.ad.visible {
+            self.daemon.register(self.ad.info()?).map_err(blocked)?;
+        }
+        Ok(())
     }
 }
 

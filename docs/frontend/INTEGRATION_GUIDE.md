@@ -2,11 +2,51 @@
 
 For Developer 2. What you need to do to connect the FilePorter UI to the Rust backend.
 
-> **Statuses on this page match `docs/contracts/commands.md` for contract 0.4.0.** Milestone 3 is implemented: `categories_summary`, `categorize_preview`, `operation_apply`, `history_list`, `operation_detail` and `operation_undo` are live (see "Organise behaviour" in commands.md). Duplicates and rules (🧪) are still fixtures-only. Before you wire a 🧪 command, check its status in [commands.md](../contracts/commands.md) and the [CHANGELOG](../contracts/CHANGELOG.md).
+> **Statuses on this page match `docs/contracts/commands.md` for contract 0.6.0.** Every command up to Milestone 7 is implemented: organise (M3), duplicates (M4), rules (M5) and sharing (M6–M7). See the "Organise", "Duplicates", "Rules" and "Sharing" behaviour notes in commands.md. Before you wire a 🧪 command, check its status in [commands.md](../contracts/commands.md) and the [CHANGELOG](../contracts/CHANGELOG.md).
 
 Setup (building, running, data dirs, second instance) is in [BACKEND_SETUP.md](BACKEND_SETUP.md).
 
 The contract is the source of truth: [commands.md](../contracts/commands.md), [events.md](../contracts/events.md), [errors.md](../contracts/errors.md). If this guide and the contract disagree, the contract wins.
+
+## Handoff: what changed for the UI (contract 0.6.0, 2026-12-12)
+
+Read this first if you integrated against 0.5.0. Full detail is in §5, §8 and the [CHANGELOG](../contracts/CHANGELOG.md); a one-page feature map is in [docs/features.html](../features.html).
+
+**You must change (breaking):**
+
+- **`duplicates_list` returns `DuplicatesPage`, not an array.** Show totals from `groupCount`, `fileCount` and `recoverableBytes`, load 50 groups at a time with `nextCursor`, and say "+N more copies, kept" when `files.length < fileCount` (§5, §8.4). A request of `{ scanId }` alone still works.
+- **Contract check:** expect `contractVersion` `0.6.0` from `app_ping`.
+
+**You should change (additive, but big folders need it):**
+
+- **Plan previews hold only the first 100 actions.** Page the rest with the new `plan_actions` command while the user scrolls; Apply still applies the whole plan (§5).
+- **`operation_detail` is paged** (100 items per page) with `nextCursor`; add "Show more" (§8.6).
+- **`history_list`:** for operations over 500 files, `undoable` is a quick answer. Keep handling `E_UNDO_UNAVAILABLE` from `operation_undo`.
+
+**Guard against stale responses.** Paged loads are async, so a slow page can arrive after the user changed screens. A code review of the reference UI found five such bugs; the fixes are the pattern to copy:
+
+- Plan pages: remember the `planId` a load started for; drop the result if the shown plan changed meanwhile.
+- Duplicates "show more": a generation counter that a refresh bumps; drop older pages. Block double clicks with a ref, not only a disabled button (state updates land a render later).
+- Operation detail "show more": update with a functional `setState` that checks the operation ID is still the one open.
+- Clear an old error's "Preview again" when the selection changes, so it never previews a stale selection.
+
+**Reference implementation:** the `fileporter-frontend` working copy has all of this wired against the live backend: `src/backend/api.ts` (typed calls), `src/pages/LivePlan.tsx` (`usePlanPages`, `planComplete`), `LiveDuplicates.tsx`, `LiveCategories.tsx`, `LiveHistory.tsx`. Not yet committed in that repo.
+
+**What to expect from the backend now** (194K-file real Downloads folder, M1 Mac, release build):
+
+| Call | Time | Show |
+|---|---|---|
+| `scans_latest`, `history_list` | under 1 ms | nothing |
+| `files_list`, any sort | under 1 ms | nothing |
+| `categories_summary` | ~16 ms | nothing |
+| `duplicates_list`, any page | 32–48 ms | nothing |
+| `categorize_preview` / `rules_preview` on the whole folder | 3–4 s | a busy state on the Preview button |
+| `plan_actions`, next page | ~235 ms | a small spinner on "Load more" |
+| `duplicates_find` after a rescan of unchanged files | ~0 s (hashes reused) | the normal progress view still works |
+
+**Nothing changed in events or errors.** Transfers now flush received files to disk in groups (10,000 small files: 49.5 s → 2.7 s on macOS), but `transfer://progress` and `transfer://state` are the same; a file still only appears under its real name once verified. The database migrates itself to schema 7 on first start (a few ms).
+
+**Testing sharing:** run a second instance on the same computer (BACKEND_SETUP §4), or on another laptop on the same network. Large transfers are limited by the network: roughly 10–40 minutes for 70 GB over Wi-Fi, about 11 minutes over gigabit Ethernet. There is no resume yet: Retry starts from the beginning, so tell users to keep both computers awake.
 
 ---
 
@@ -233,6 +273,16 @@ async function loadMore(req: FileListRequest, cursor?: string) {
 
 Use a virtualised list for files. A folder can have hundreds of thousands of files; live.js caps at 5,000 only because the prototype renders every row.
 
+### New in 0.6.0: duplicates, plan actions and operation details are paged
+
+A real 194K-file Downloads folder had 32,618 duplicate groups; sending them all at once froze the window. These three now page with the same `cursor` / `nextCursor` pattern:
+
+- **`duplicates_list { scanId, cursor?, limit? }`** (**breaking**: was an array) → `DuplicatesPage { items, nextCursor?, groupCount, fileCount, recoverableBytes }`. Default 50 groups, max 200, most space to free first. Use the totals for the header ("32,618 groups · 12 GB"), not `items.length`. Each group's `files` holds at most 50 copies (`fileCount` is the real number), with `suggestedKeepId` first. Show "+N more copies, kept" for the rest: copies you don't list and don't send are kept.
+- **Plan previews** (`categorize_preview`, `duplicates_preview`, `rules_preview`): `plan.actions` holds the first 100. If `plan.nextActionsCursor` is set, load more with `plan_actions { planId, cursor: plan.nextActionsCursor, limit? }` → `Page<PlannedAction>` (default 100, max 500) as the user scrolls. Show `actionCount` as the total. Apply always applies the whole plan; you don't need to load every page first. `plan_actions` gives `E_NOT_FOUND` when the plan expired (preview again) and `E_INVALID_INPUT` after it was applied or for a bad cursor.
+- **`operation_detail { id, cursor?, limit? }`** → `OperationDetail { summary, items, nextCursor? }`. Default 100, max 500. Use `summary` from the first page; later pages only add `items`.
+
+In `history_list`, rows for operations with more than 500 changed files get a quick `undoable` answer; `operation_undo` can still refuse with `E_UNDO_UNAVAILABLE`, so keep handling it.
+
 ## 6. TypeScript types
 
 - Location: `bindings/*.ts` at the repo root. One file per type, generated by ts-rs from the Rust DTOs.
@@ -333,7 +383,7 @@ Read `platform_capabilities` once at start and keep it in a store. Hide or expla
 | `devices_list` (count `state === 'trusted'`) + `device://found/updated/lost` | ✅ |
 | `transfers_list { limit }` (recent transfers) + `transfer://state` | ✅ |
 | `history_list { limit }` (recent activity) | ✅ |
-| `duplicates_list` (duplicate count / recoverable space) | 🧪 [M4] |
+| `duplicates_list { scanId, limit: 1 }` (use `groupCount` / `recoverableBytes`; zero until `duplicates_find` ran for the scan) | ✅ |
 
 States: first run (`scans_latest` is `null`: call to action "Choose a folder"), has scan, loading. Show sample-free empty states for sections whose command isn't ready.
 
@@ -371,7 +421,7 @@ Also show `ScanCompleted.skippedEntries` (unreadable entries), and badges for `i
 | `files_list { scanId, kind }` (files of one category) | ✅ |
 | `categorize_preview { scanId, destFolderId?, kinds?, conflictPolicy? }` → `Plan` | ✅ |
 | `operation_apply { planId, confirmReplace }` → `JobStarted` | ✅ |
-| `op://progress`, `op://completed` | ✅ (events exist; emitted by apply once it lands) |
+| `op://progress`, `op://completed` | ✅ |
 
 States: loading, counts per kind, preview (see the Organise flow, §9), applying, done / partial / failed / cancelled. `destFolderId` must be a granted folder ID; absent means the scanned folder itself. Default `conflictPolicy` from `Settings.defaultConflictPolicy`.
 
@@ -379,31 +429,31 @@ States: loading, counts per kind, preview (see the Organise flow, §9), applying
 
 | Use | Status |
 |---|---|
-| `duplicates_find { scanId }` → `JobStarted`; `op://progress` (phase `hashing`), `op://completed` | 🧪 [M4] |
-| `duplicates_list { scanId }` → `DuplicateGroup[]` | 🧪 [M4] |
-| `duplicates_preview { scanId, fileIds, action }` → `Plan` | 🧪 [M4] |
-| `operation_apply` | ✅ (categorise plans; duplicates/rules plans arrive with M4/M5) |
+| `duplicates_find { scanId }` → `JobStarted`; `op://progress` (phase `hashing`), `op://completed` | ✅ |
+| `duplicates_list { scanId, cursor?, limit? }` → `DuplicatesPage` (paged, see §5; empty until `duplicates_find` has run for this scan) | ✅ |
+| `duplicates_preview { scanId, fileIds, action }` → `Plan` (first 100 actions; rest via `plan_actions`) | ✅ |
+| `operation_apply`, `operation_undo` | ✅ |
 
-States: not checked yet, hashing (progress, cancel), no duplicates, groups (preselect all except `suggestedKeepId`; show `recoverableBytes`), preview, applying, done, **partial** (`E_FILE_IN_USE`, e.g. "2 skipped: file in use"). `duplicates_preview` rejects with `E_INVALID_INPUT` if the selection would remove every copy in a group: prevent that in the UI too. `action` is `trash` or `moveToReview`; default from `Settings.defaultDuplicateAction`.
+States: not checked yet, hashing (progress, cancel), no duplicates, groups (preselect all except `suggestedKeepId`; show `recoverableBytes`), preview, applying, done, **partial** (`E_FILE_IN_USE`, e.g. "2 skipped: file in use"). `duplicates_preview` rejects with `E_INVALID_INPUT` if the selection would remove every copy in a group: prevent that in the UI too (the error has `details.groupId`, so you can highlight the group). `action` is `trash` or `moveToReview`; default from `Settings.defaultDuplicateAction`. `duplicates_find` is not an operation in History: don't offer Undo for it. Run it when the user opens Duplicates for a scan that hasn't been checked (remember the `scanId` you checked; a new scan needs a new check). After an apply or undo, call `duplicates_list` again. On macOS, Undo restores trashed duplicates; elsewhere it explains that they're in the Recycle Bin. `ui-dev/live.js` has a working example.
 
 ### 8.5 Folder Rules
 
 | Use | Status |
 |---|---|
-| `rules_list` → `Rule[]` | 🧪 [M5] |
-| `rules_save` (`Rule` without `id` = create) → `Rule` | 🧪 [M5] |
-| `rules_delete { id }` | 🧪 [M5] |
-| `rules_preview { ruleId, scanId, conflictPolicy? }` → `Plan` (may have 0 actions) | 🧪 [M5] |
-| `operation_apply` | ✅ (categorise plans; duplicates/rules plans arrive with M4/M5) |
+| `rules_list` → `Rule[]` | ✅ |
+| `rules_save` (`Rule` without `id` = create) → `Rule` | ✅ |
+| `rules_delete { id }` | ✅ |
+| `rules_preview { ruleId, scanId, conflictPolicy? }` → `Plan` (may have 0 actions) | ✅ |
+| `operation_apply`, `operation_undo` | ✅ |
 
-Conditions (`RuleCondition`, all must match): `nameContains`, `nameStartsWith`, `extension`, `olderThan { days }`, `largerThan { bytes }`, `kind`. Actions (`RuleAction`): `move` / `copy` (`destFolderId` + `destination` segments) or `rename { pattern }`. States: no rules, list, editor with inline `E_INVALID_INPUT` (`details.field`), preview with 0 matches, preview with matches, applying.
+Conditions (`RuleCondition`, all must match): `nameContains`, `nameStartsWith`, `extension`, `olderThan { days }`, `largerThan { bytes }`, `kind`. Actions (`RuleAction`): `move` / `copy` (`destFolderId` + `destination` segments) or `rename { pattern }`. States: no rules, list, editor with inline `E_INVALID_INPUT` (`details.field`) or `E_PATH_NOT_ALLOWED` (destination not granted), preview with 0 matches, preview with matches, applying. The enable toggle is just `rules_save` with `enabled` flipped. Rename patterns use `{name}`, `{ext}`, `{date}`, `{n}` (see "Rules behaviour" in commands.md). The preview's actions say `move`, `copy` or `rename`: use that for the confirm button ("Copy 12 files").
 
 ### 8.6 History & Undo
 
 | Use | Status |
 |---|---|
 | `history_list { cursor?, limit? }` → `Page<OperationSummary>` (newest first) | ✅ |
-| `operation_detail { id }` → `OperationDetail { summary, items }` | ✅ |
+| `operation_detail { id, cursor?, limit? }` → `OperationDetail { summary, items, nextCursor? }` (paged, see §5) | ✅ |
 | `operation_undo { id }` → `JobStarted` (undo is its own operation); `op://progress` (phase `undoing`), `op://completed` | ✅ |
 
 Render each row from `OperationSummary`: `title`, `detail`, `status` (`running`, `completed`, `partial`, `cancelled`, `failed`, `undone`), counts, times. Show Undo only when `undoable` is `true`; otherwise show `undoUnavailableReason`. `operation_undo` can still reject with `E_UNDO_UNAVAILABLE` (files changed since): show the reason, refresh the row. Detail view: per-file `action`, `name`, `from`, `to`, `outcome` (`pending`, `done`, `skipped`, `failed`, `undone`) and `error`. Hide undo-from-Trash if `capabilities.trashUndo` is `false`.
@@ -505,7 +555,8 @@ const plan = await call<Plan>('categorize_preview', {
 });
 
 // 2. User reviews plan.actions (from / to / conflict), plan.actionCount,
-//    plan.conflictCount, plan.totalBytes. If plan.actionCount === 0, say
+//    plan.conflictCount, plan.totalBytes. plan.actions is the first 100;
+//    load more with plan_actions while plan.nextActionsCursor is set (§5). If plan.actionCount === 0, say
 //    "Nothing to change" and don't offer Apply.
 
 // 3. Apply exactly that plan.
@@ -561,6 +612,8 @@ Build the progress, cancel and partial-failure UI now with `dev_simulate_job { s
 - [ ] Organise: preview shown before any apply; replace needs explicit confirmation; `E_PLAN_STALE` and expiry lead to "Preview again".
 - [ ] Sharing tested with two instances (BACKEND_SETUP §4): pair (both approve), send, accept, conflicts (keep both / replace / skip, apply to all), cancel, decline, retry, discovery blocked → manual add.
 - [ ] Lists use cursor paging and a virtualised view.
+- [ ] Duplicates, plan previews and operation details page (0.6.0); totals come from the page objects, not `items.length`.
+- [ ] Every async page load drops its result if the screen, plan or operation changed meanwhile, and double clicks can't load the same page twice.
 - [ ] 🧪 screens use fixtures and are switched to the real command when commands.md marks it ✅.
 - [ ] `frontendDist` / `devUrl` point at the new UI; `ui-dev` no longer loaded.
 - [ ] CSP restored to strict (`script-src 'self'`, no `'unsafe-inline'` scripts, no `dangerousDisableAssetCspModification`).
@@ -575,7 +628,7 @@ From commands.md "Changes from the plan docx" (please confirm):
 3. **`transfer_pick_items` and `folders_grant`** open native pickers in the backend so the UI never sends paths. OK?
 4. **`scans_latest`** added for Overview. Enough for that screen?
 5. **Transfer progress uses `bytesDone`**, not the docx's `bytesSent`, because the receiver emits it too. OK?
-6. The contract is **0.4.0, draft, not yet approved by Developer 2**. Please review and sign off.
+6. The contract is **0.6.0, draft, not yet approved by Developer 2**. Please review and sign off.
 
 From docs/IMPLEMENTATION_PLAN.md §11:
 
@@ -589,7 +642,7 @@ Gaps noticed while writing this guide (raise with Developer 1):
 
 12. `Page<T>` has no total count. Filtered views ("312 images") need `categories_summary` or a count field.
 13. No command returns this computer's own IP/port, so the UI can't show "your address" for the manual-add fallback (and the port changes if 47800 is taken).
-14. `Settings.discoverable` is stored, but the sharing node doesn't read it yet. Should the toggle work in P0?
-15. `Plan` has both `actions` and `actionCount`. Is `actions` always complete, or capped for huge plans?
+14. (Settled in 0.5.0: `Settings.discoverable` works. Off = not advertised and new pairing requests refused; trusted computers can still send.)
+15. (Settled in 0.6.0: `Plan.actions` is capped at 100; page the rest with `plan_actions` using `nextActionsCursor`. `actionCount` is the total.)
 16. `OperationKind` includes `scan`. Do scans appear in `history_list`?
-17. (Settled in 0.4.0: `categories_summary`, `categorize_preview` and `operation_undo` shipped with M3.)
+17. (Settled in 0.4.0: `categories_summary`, `categorize_preview` and `operation_undo` shipped with M3. Settled in 0.5.0: duplicates and rules shipped; Undo restores trashed files on macOS.)

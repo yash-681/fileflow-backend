@@ -43,6 +43,39 @@
       }
     },
     {
+      "name": "next_page",
+      "request": {
+        "id": "op-7e90",
+        "cursor": "o100",
+        "limit": 100
+      },
+      "response": {
+        "summary": {
+          "operationId": "op-7e90",
+          "kind": "duplicates",
+          "title": "Removed duplicate photos",
+          "status": "partial",
+          "itemCount": 14,
+          "succeeded": 12,
+          "failed": 0,
+          "skipped": 2,
+          "startedAt": "2026-12-11T17:05:00Z",
+          "finishedAt": "2026-12-11T17:05:30Z",
+          "undoable": true,
+          "detail": "12 moved to Trash. 2 skipped: file in use by another app."
+        },
+        "items": [
+          {
+            "action": "trash",
+            "name": "IMG_4021 (1).HEIC",
+            "from": "/Users/alex/Pictures/IMG_4021 (1).HEIC",
+            "outcome": "done"
+          }
+        ],
+        "nextCursor": "o200"
+      }
+    },
+    {
       "name": "not_found",
       "request": {
         "id": "op-0000"

@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FilePorter features</title>
+<meta name="claude:search" content="A feature map of the FilePorter desktop app: every screen, tool and backend command, with its safety rules, measured speeds and current limits. It reads like a product datasheet, with a flow drawing of scanning, organising and sharing at the top. Also a capability overview, feature list or product spec sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111111,#ececea);--mute:light-dark(#55554f,#a9a9a3);--plane:light-dark(#d8d8d4,#2a2a28);--line:light-dark(#111111,#ececea);--hi:#ffe600;--hiink:#111}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,52px);line-height:1.05;font-weight:500;margin:0 0 12px}
+h2{font-size:clamp(24px,2.6vw,34px);line-height:1.1;font-weight:500;margin:0 0 8px}
+h3{font-size:18px;margin:0 0 6px;font-weight:700}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--mute);font-size:17px}
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-bottom:1px solid var(--plane);white-space:nowrap}
+nav a{color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:500}
+nav a:hover,nav a:focus-visible{background:var(--plane);outline:none}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere;font-size:14px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:clamp(20px,4vw,56px);align-items:center}
+.hero svg{width:100%;height:auto;display:block}
+.facts{display:flex;flex-wrap:wrap;gap:8px 24px;margin-top:18px}
+.facts div{font-size:14px;color:var(--mute)}.facts b{display:block;font-size:22px;color:var(--ink);font-weight:500}
+.grey{background:var(--plane)}
+.screens{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:0;border-top:1px solid var(--line);margin-top:20px}
+.screens article{padding:18px 18px 18px 0;border-bottom:1px solid var(--line)}
+.screens article:nth-child(odd){padding-right:24px}
+.screens .tag{font-size:13px;color:var(--mute);margin-bottom:4px}
+.screens ul{margin:6px 0 0;padding-left:18px}
+.screens li{margin:3px 0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(20px,4vw,48px);margin-top:20px}
+.rule{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;padding:12px 0;border-top:1px solid var(--line)}
+.rule span{font-weight:700;font-size:15px;width:1.6em}
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:0;border-top:1px solid var(--line);margin-top:20px}
+.big div{padding:16px 16px 16px 0;border-bottom:1px solid var(--line)}
+.big b{display:block;font-size:clamp(30px,3.4vw,44px);font-weight:500;line-height:1.05}
+.big small{display:block;color:var(--mute);font-size:14px;margin-top:4px}
+.mark{background:var(--hi);color:var(--hiink);padding:0 4px}
+.bars{margin-top:14px}
+.bar{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) auto;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bar i{display:block;height:14px;background:var(--ink)}
+.bar.now i{background:var(--hi);outline:1px solid var(--ink)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--plane);vertical-align:top}
+th{font-weight:700;border-bottom:1px solid var(--line)}
+details{border-top:1px solid var(--line);padding:4px 0}
+summary{cursor:pointer;padding:12px 0;font-weight:700;font-size:17px;min-height:44px}
+summary:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.lim li{margin:6px 0}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:820px){.hero{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--plane)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<nav class="scroll" aria-label="Sections">
+  <a href="#screens">Screens</a><a href="#safety">Safety</a><a href="#speed">Speed</a><a href="#sharing">Sharing</a><a href="#commands">Commands</a><a href="#limits">Limits</a>
+</nav>
+
+<header class="band">
+  <div class="wrap hero">
+    <div>
+      <h1>FilePorter features</h1>
+      <p class="lede">A desktop app for macOS and Windows that tidies folders and sends files straight to another computer on the same network. Nothing goes through a cloud, and every change can be previewed first and undone after.</p>
+      <div class="facts">
+        <div><b>10</b>screens</div>
+        <div><b>45</b>backend commands</div>
+        <div><b>0.6.0</b>contract version</div>
+        <div><b>197</b>tests passing</div>
+      </div>
+    </div>
+    <svg viewBox="0 0 720 420" role="img" aria-label="How FilePorter works: a granted folder is scanned, then organised, de-duplicated or tidied by rules through a preview, apply and undo cycle; separately, two paired computers send files to each other directly.">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--line)"/></marker>
+      </defs>
+      <rect x="0" y="0" width="720" height="250" fill="var(--plane)"/>
+      <g font-family="Hanken Grotesk, sans-serif" fill="var(--ink)">
+        <!-- folder -->
+        <path d="M28 70h44l10 12h56v86H28z" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/>
+        <text x="83" y="132" text-anchor="middle" font-size="15" font-weight="700">Folder</text>
+        <text x="83" y="150" text-anchor="middle" font-size="13" fill="var(--mute)">you grant</text>
+        <line x1="140" y1="125" x2="178" y2="125" stroke="var(--line)" stroke-width="2" marker-end="url(#ar)"/>
+        <!-- scan -->
+        <rect x="182" y="92" width="96" height="66" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/>
+        <text x="230" y="122" text-anchor="middle" font-size="15" font-weight="700">Scan</text>
+        <text x="230" y="140" text-anchor="middle" font-size="13" fill="var(--mute)">list every file</text>
+        <!-- three tools -->
+        <g stroke="var(--line)" stroke-width="2" fill="none">
+          <path d="M278 125h20v-70h22" marker-end="url(#ar)"/><path d="M298 125h22" marker-end="url(#ar)"/><path d="M298 125v70h22" marker-end="url(#ar)"/>
+        </g>
+        <g>
+          <rect x="324" y="34" width="112" height="42" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/><text x="380" y="60" text-anchor="middle" font-size="14" font-weight="700">Organise</text>
+          <rect x="324" y="104" width="112" height="42" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/><text x="380" y="130" text-anchor="middle" font-size="14" font-weight="700">Duplicates</text>
+          <rect x="324" y="174" width="112" height="42" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/><text x="380" y="200" text-anchor="middle" font-size="14" font-weight="700">Rules</text>
+        </g>
+        <g stroke="var(--line)" stroke-width="2" fill="none"><path d="M436 55h18v70" /><path d="M436 195h18v-70"/><path d="M436 125h30" marker-end="url(#ar)"/></g>
+        <!-- preview apply undo -->
+        <rect x="470" y="100" width="72" height="50" fill="var(--hi)" stroke="var(--line)" stroke-width="2"/>
+        <text x="506" y="130" text-anchor="middle" font-size="14" font-weight="700" fill="#111">Preview</text>
+        <line x1="542" y1="125" x2="566" y2="125" stroke="var(--line)" stroke-width="2" marker-end="url(#ar)"/>
+        <rect x="570" y="100" width="62" height="50" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/>
+        <text x="601" y="130" text-anchor="middle" font-size="14" font-weight="700">Apply</text>
+        <path d="M632 125h20v66h-146v-36" fill="none" stroke="var(--line)" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+        <text x="580" y="210" text-anchor="middle" font-size="13" fill="var(--mute)">Undo from History</text>
+        <text x="28" y="34" font-size="13" fill="var(--mute)">Tidy</text>
+        <!-- sharing -->
+        <text x="28" y="284" font-size="13" fill="var(--mute)">Share</text>
+        <g>
+          <rect x="70" y="300" width="150" height="88" rx="6" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/>
+          <rect x="82" y="312" width="126" height="64" fill="var(--plane)"/>
+          <path d="M52 392h186l-10 12H62z" fill="var(--plane)" stroke="var(--line)" stroke-width="2"/>
+          <text x="145" y="350" text-anchor="middle" font-size="14" font-weight="700">Mac</text>
+          <rect x="500" y="300" width="150" height="88" rx="6" fill="var(--bg)" stroke="var(--line)" stroke-width="2"/>
+          <rect x="512" y="312" width="126" height="64" fill="var(--plane)"/>
+          <path d="M482 392h186l-10 12H492z" fill="var(--plane)" stroke="var(--line)" stroke-width="2"/>
+          <text x="575" y="350" text-anchor="middle" font-size="14" font-weight="700">PC or Mac</text>
+        </g>
+        <line x1="236" y1="336" x2="482" y2="336" stroke="var(--line)" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="482" y1="356" x2="236" y2="356" stroke="var(--line)" stroke-width="2" marker-end="url(#ar)"/>
+        <rect x="300" y="318" width="118" height="22" fill="var(--hi)"/>
+        <text x="359" y="334" text-anchor="middle" font-size="13" font-weight="700" fill="#111">code 482 913</text>
+        <text x="359" y="378" text-anchor="middle" font-size="13" fill="var(--mute)">encrypted, same network</text>
+      </g>
+    </svg>
+  </div>
+</header>
+
+<section class="band grey" id="screens">
+  <div class="wrap">
+    <h2>Ten screens, each with one job</h2>
+    <p class="lede">The sidebar groups them into Tidy, Share and Settings.</p>
+    <div class="screens" id="screenList"></div>
+  </div>
+</section>
+
+<section class="band" id="safety">
+  <div class="wrap">
+    <h2>Nothing changes without a preview, and almost everything can be undone</h2>
+    <div class="two" id="safetyList"></div>
+  </div>
+</section>
+
+<section class="band grey" id="speed">
+  <div class="wrap">
+    <h2>Measured on an M1 Mac, release build</h2>
+    <p class="lede">Scan figures are generated test folders; screen figures come from a real 194,096-file Downloads database with 32,618 duplicate groups.</p>
+    <div class="big">
+      <div><b>23 s</b><small>scan of 500,000 files (was 55 s)</small></div>
+      <div><b>17–33 MB</b><small>memory during any scan (was up to 1,085 MB)</small></div>
+      <div><b>32 ms</b><small>one page of duplicate groups (was a frozen window)</small></div>
+      <div><b>~500 MB/s</b><small>transfer ceiling for large files between two nodes</small></div>
+    </div>
+    <div class="two">
+      <div>
+        <h3>Organise preview of the whole Downloads folder</h3>
+        <div class="bars">
+          <div class="bar"><span>Before</span><i style="width:100%"></i><span>84 s</span></div>
+          <div class="bar now"><span>Now</span><i style="width:4.7%"></i><span>4 s</span></div>
+        </div>
+      </div>
+      <div>
+        <h3>Sending 10,000 small files</h3>
+        <div class="bars">
+          <div class="bar"><span>Before</span><i style="width:100%"></i><span>49.5 s</span></div>
+          <div class="bar now"><span>Now</span><i style="width:5.4%"></i><span>2.7 s</span></div>
+        </div>
+      </div>
+      <div>
+        <h3>Rescan duplicate check after nothing changed</h3>
+        <div class="bars">
+          <div class="bar"><span>Before</span><i style="width:100%"></i><span>930 MB read</span></div>
+          <div class="bar now"><span>Now</span><i style="width:0.5%"></i><span>0 bytes</span></div>
+        </div>
+      </div>
+      <div>
+        <h3>Each screen's backend call</h3>
+        <div class="scroll"><table>
+          <thead><tr><th>Screen</th><th>Time</th></tr></thead>
+          <tbody id="screenTimes"></tbody>
+        </table></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="sharing">
+  <div class="wrap">
+    <h2>Sharing goes computer to computer, with no size limit</h2>
+    <div class="two">
+      <div>
+        <h3>How a transfer runs</h3>
+        <div id="steps"></div>
+      </div>
+      <div>
+        <h3>Sending 70 GB of video</h3>
+        <p class="lede">The network sets the pace for large files, since FilePorter itself handles about 500 MB/s. Wi-Fi speeds are typical real-world figures, not measured here.</p>
+        <div class="bars" id="netBars"></div>
+        <h3 style="margin-top:22px">Ways to connect</h3>
+        <ul class="lim">
+          <li>Same Wi-Fi router, even one with no internet.</li>
+          <li>A phone or laptop hotspot.</li>
+          <li>An Ethernet cable straight between the two computers.</li>
+          <li>Thunderbolt Bridge between two Macs.</li>
+          <li>A VPN such as Tailscale for computers far apart, added by address.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band grey" id="commands">
+  <div class="wrap">
+    <h2>All 45 backend commands</h2>
+    <p class="lede">What the window calls through Tauri. Every one is built and covered by the contract fixtures; full shapes are in <code>docs/contracts/commands.md</code>.</p>
+    <div id="cmdGroups"></div>
+  </div>
+</section>
+
+<section class="band" id="limits">
+  <div class="wrap">
+    <h2>Not there yet</h2>
+    <ul class="lim" id="limitList"></ul>
+  </div>
+</section>
+
+<footer class="band grey">
+  <div class="wrap">FilePorter backend, contract 0.6.0. Figures from <code>docs/PERFORMANCE.md</code>; behaviour from <code>docs/contracts/commands.md</code>. The pairing code in the drawing is an example.</div>
+</footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const screens=[
+ ['Tidy','Overview','Where things stand at a glance.',['Latest scan of each folder, with file count and size','Space you could free from duplicates','Recent operations, with Undo']],
+ ['Tidy','Scan','List everything in a folder you grant.',['Grant folders through the system picker; revoke any time','Live progress, cancel at any point','Search by name; sort by name, kind, size, modified or location','Hidden files on request; app packages never opened; cloud placeholders never downloaded','Reveal in Finder or Explorer, file details']],
+ ['Tidy','Organise','Sort files into category folders.',['Documents, Images, Videos, Audio, Archives, Code, Other','Choose which kinds, and where the folders go','Name clashes: keep both, skip, or replace (old file to Trash)','Preview the first 100 changes, page through the rest']],
+ ['Tidy','Duplicates','Find identical files and free space.',['Byte-for-byte matching with BLAKE3 hashes','Groups ordered by space recovered; 50 groups per page','Oldest copy suggested as the one to keep','Send extra copies to Trash or to a review folder','Refuses to remove every copy of a file']],
+ ['Tidy','Rules','Your own repeatable tidy-ups.',['Match by name contains, name starts with, extension, age, size, kind','Move or copy into a folder, or rename with {name} {ext} {date} {n}','Enable, disable, edit, delete','Preview against the latest scan before running']],
+ ['Tidy','History','Every change FilePorter made.',['Operations with counts of moved, failed and skipped files','Per-file detail, 100 at a time','Undo when nothing has changed since; a clear reason when it can’t']],
+ ['Share','Devices','Find and pair other computers.',['Nearby computers appear automatically','Add one by IP address when discovery is blocked','Pair with a 6-digit code both people approve','Forget a paired computer']],
+ ['Share','Send','Pick files or folders and send them.',['Native picker for files or a whole folder','Live progress per transfer, cancel any time','Retry a failed transfer']],
+ ['Share','Transfers','Incoming and past transfers.',['Accept or decline what arrives; choose the folder','Settle name clashes before anything moves','History of sent and received transfers, verified or not']],
+ ['Settings','Settings','How the app behaves.',['Device name other computers see','Visible to new computers on or off','Default clash choice and default duplicate action','Show full paths or short locations']]
+];
+document.getElementById('screenList').innerHTML=screens.map(([g,n,d,l])=>`<article><div class="tag">${esc(g)}</div><h3>${esc(n)}</h3><p>${esc(d)}</p><ul>${l.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></article>`).join('');
+
+const safety=[
+ ['Preview first','Organise, Duplicates and Rules build a plan you read before anything moves. A plan applies once and expires.'],
+ ['Journal before every change','Each move is written down before it happens, so a crash mid-way is settled cleanly on the next start.'],
+ ['Undo','Moves go back in reverse order, but only if every file is exactly as it was left. Otherwise it says which files changed.'],
+ ['Never overwrites','A clash gets “name (2)” unless you choose Replace, which sends the old file to the Trash first.'],
+ ['Trash, not delete','Duplicates and replaced files go to the Trash or Recycle Bin, never straight to deletion.'],
+ ['Granted folders only','FilePorter only touches folders you picked, and never steps outside them through links.'],
+ ['Verified transfers','Each received file is checked against the sender’s BLAKE3 hash and written to disk before it gets its real name.'],
+ ['Paired devices only','Pairing uses TLS 1.3 and a code derived from the session, so an interceptor would make the codes differ. Only paired computers can send.']
+];
+document.getElementById('safetyList').innerHTML=safety.map(([t,d],i)=>`<div class="rule"><span>${i+1}</span><div><h3>${esc(t)}</h3><p>${esc(d)}</p></div></div>`).join('');
+
+const times=[['Overview, Scan','0.2 ms'],['Organise totals','16 ms'],['File lists, any sort','under 1 ms'],['History','0.2 ms'],['Duplicates, any page','32–48 ms'],['Organise preview','3.4–4 s']];
+document.getElementById('screenTimes').innerHTML=times.map(([a,b])=>`<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join('');
+
+const steps=[
+ ['Find','Each computer announces itself on the local network, or you add it by address.'],
+ ['Pair once','Both screens show the same 6-digit code; both people approve.'],
+ ['Offer','The receiver sees names, file count and total size, and accepts or declines.'],
+ ['Settle clashes','Keep both, skip or replace is decided before any data moves.'],
+ ['Stream','Files go directly, encrypted, in 256 KB pieces. Memory stays near 34 MB whatever the size.'],
+ ['Verify','Each file is hashed on both sides and only kept if they match.']
+];
+document.getElementById('steps').innerHTML=steps.map(([t,d],i)=>`<div class="rule"><span>${i+1}</span><div><h3>${esc(t)}</h3><p>${esc(d)}</p></div></div>`).join('');
+
+const net=[['Thunderbolt cable, Mac to Mac',2.5,'~2.5 min (not tested)'],['Gigabit Ethernet',11,'~11 min'],['Wi-Fi 6, near router',15,'10–20 min'],['Wi-Fi 5',30,'20–40 min'],['Weak or old Wi-Fi',90,'1–2 h']];
+const max=90;
+document.getElementById('netBars').innerHTML=net.map(([n,m,l],i)=>`<div class="bar${i===0?' now':''}"><span>${esc(n)}</span><i style="width:${Math.max(1.5,m/max*100)}%"></i><span>${esc(l)}</span></div>`).join('');
+
+const cmds=[
+ ['App and settings',[['app_ping','Check the backend is alive and which contract it speaks'],['platform_capabilities','What this OS supports, such as the Trash name'],['settings_get','Read settings'],['settings_set','Change settings'],['operation_cancel','Stop a running job'],['dev_simulate_job','Fake job for testing (debug builds only)']]],
+ ['Folders and scanning',[['folders_grant','Add a folder through the system picker'],['folders_list','Granted folders and whether they are available'],['folders_revoke','Remove a folder'],['files_scan','Scan a folder, with progress events'],['files_cancel','Stop a scan'],['files_list','Page through scanned files with search and sort'],['files_get_metadata','Details of one file'],['files_reveal','Show a file in Finder or Explorer'],['scans_latest','Latest scan of each folder']]],
+ ['Organise, duplicates and rules',[['categories_summary','Totals per file kind'],['categorize_preview','Plan to sort into category folders'],['duplicates_find','Hash files to find identical ones'],['duplicates_list','Duplicate groups, a page at a time, with totals'],['duplicates_preview','Plan to trash or move chosen copies'],['rules_list','Saved rules'],['rules_save','Create or edit a rule'],['rules_delete','Delete a rule'],['rules_preview','Plan from running a rule'],['plan_actions','Next page of a plan’s changes'],['operation_apply','Carry out a plan']]],
+ ['History',[['history_list','Past operations'],['operation_detail','Files in one operation, a page at a time'],['operation_undo','Undo an operation']]],
+ ['Devices and pairing',[['devices_discover_start','Start looking for nearby computers'],['devices_discover_stop','Stop looking'],['devices_list','Known and nearby computers'],['devices_add_manual','Add a computer by IP and port'],['devices_forget','Remove a paired computer'],['pair_request','Start pairing'],['pair_respond','Approve or reject a pairing code'],['pair_cancel','Cancel pairing']]],
+ ['Transfers',[['transfer_pick_items','Pick files or a folder to send'],['transfer_send','Send to a paired computer'],['transfer_cancel','Stop a transfer'],['transfer_retry','Send the same items again'],['transfer_accept','Accept an incoming transfer'],['transfer_decline','Decline it'],['transfer_resolve_conflict','Answer a name clash'],['transfers_list','Past transfers, a page at a time']]]
+];
+document.getElementById('cmdGroups').innerHTML=cmds.map(([g,l],i)=>`<details${i===0?' open':''}><summary>${esc(g)} · ${l.length}</summary><div class="scroll"><table class="stack"><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>${l.map(([c,d])=>`<tr><td><code>${esc(c)}</code></td><td>${esc(d)}</td></tr>`).join('')}</tbody></table></div></details>`).join('');
+
+const limits=[
+ 'Transfers don’t resume: Retry starts again from the beginning.',
+ 'Sharing needs a direct network path; there is no relay server for computers in different places.',
+ 'No installer yet: each computer builds FilePorter from source.',
+ 'On Windows, received files are still flushed to disk one at a time, so many small files arrive slower than on a Mac.',
+ 'Undo brings files back from the Trash on macOS only; elsewhere they stay in the Recycle Bin and the undo says how many.',
+ 'Up to 200,000 files per transfer.',
+ 'Not yet signed for macOS or Windows, so the first launch needs Open from the right-click menu.'
+];
+document.getElementById('limitList').innerHTML=limits.map(x=>`<li>${esc(x)}</li>`).join('');
+}
+</script>
+</body>
+</html>

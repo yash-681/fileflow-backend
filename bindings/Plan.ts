@@ -6,7 +6,16 @@ import type { PlannedAction } from "./PlannedAction";
  * A previewed set of changes. Nothing has been touched yet. Apply it with
  * `operation_apply({ planId })` before `expiresAt`.
  */
-export type Plan = { planId: string, kind: PlanKind, title: string, actions: Array<PlannedAction>, actionCount: number, conflictCount: number, totalBytes: number, 
+export type Plan = { planId: string, kind: PlanKind, title: string,
+/**
+ * The first [`PLAN_PREVIEW_ACTIONS`] actions; page through the rest with
+ * `plan_actions`. `actionCount` is the total.
+ */
+actions: Array<PlannedAction>,
+/**
+ * Cursor for `plan_actions` when `actions` holds only the first part.
+ */
+nextActionsCursor?: string, actionCount: number, conflictCount: number, totalBytes: number,
 /**
  * `true` if any action replaces an existing file.
  */

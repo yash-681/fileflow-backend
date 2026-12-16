@@ -1,6 +1,6 @@
 # FilePorter backend contract
 
-**Contract version: 0.4.0 (draft, not yet approved by Developer 2)**
+**Contract version: 0.6.0 (draft, not yet approved by Developer 2)**
 
 This folder is the agreement between the Rust backend (Developer 1) and the UI (Developer 2). Neither side renames a command, event or field, or changes a payload's shape, without updating this folder, the fixtures and the generated types in one PR that both developers approve.
 

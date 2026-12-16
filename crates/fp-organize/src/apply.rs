@@ -18,7 +18,8 @@ use crate::plan::{PlanItem, StoredPlan};
 
 /// Where Replace sends existing files: the OS Trash in the app, a folder in
 /// tests.
-pub type TrashFn<'a> = dyn Fn(&Path) -> Result<(), String> + Send + Sync + 'a;
+/// Returns where the file landed, when known (macOS), so undo can restore it.
+pub type TrashFn<'a> = dyn Fn(&Path) -> Result<Option<PathBuf>, String> + Send + Sync + 'a;
 
 pub struct Env<'a> {
     pub store: &'a Store,
@@ -97,6 +98,11 @@ pub fn check_ready(store: &Store, sp: &StoredPlan, confirm_replace: bool) -> Res
             ));
         }
     }
+    for (path, size) in &sp.keepers {
+        if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == *size) {
+            changed += 1;
+        }
+    }
     if changed > 0 {
         return Err(AppError::new(
             ErrorCode::PlanStale,
@@ -162,12 +168,65 @@ pub(crate) enum Step {
     Failed(AppError),
 }
 
-/// Move `src` to `dst`, resolving a clash with `policy`. Journals the move
-/// (and, for Replace, the trashing of the existing file).
-pub(crate) fn journaled_move(
+/// Send `path` to the Trash, journalled. The journal keeps where it landed
+/// (when the OS says) so undo can put it back.
+pub(crate) fn journaled_trash(env: &Env<'_>, op: &str, seq: &mut u32, path: &Path) -> Step {
+    let my_seq = *seq;
+    *seq += 1;
+    let meta = std::fs::symlink_metadata(path);
+    let row = JournalRow {
+        seq: my_seq,
+        action: ActionKind::Trash,
+        src: path.to_string_lossy().into_owned(),
+        dst: None,
+        size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        mtime: mtime_of(path),
+        status: ItemOutcome::Pending,
+        error_code: None,
+    };
+    if let Err(e) = env.store.journal_begin(op, &row) {
+        return Step::Failed(e.into());
+    }
+    match (env.trash)(path) {
+        Ok(at) => {
+            let d = at.as_ref().map(|p| p.to_string_lossy().into_owned());
+            let _ = env
+                .store
+                .journal_end(op, my_seq, ItemOutcome::Done, d.as_deref(), None, None);
+            Step::Done(at.unwrap_or_default())
+        }
+        Err(msg) => {
+            tracing::warn!(error = %msg, "couldn't move a file to the Trash");
+            let err = if path.exists() {
+                AppError::new(
+                    ErrorCode::FileInUse,
+                    "The file couldn't be moved to the Trash. It may be open in another app.",
+                )
+            } else {
+                AppError::new(ErrorCode::PathNotFound, "The file wasn't there any more.")
+            };
+            let _ = env.store.journal_end(
+                op,
+                my_seq,
+                ItemOutcome::Failed,
+                None,
+                None,
+                Some(err.code.as_str()),
+            );
+            Step::Failed(err)
+        }
+    }
+}
+
+/// Move (or copy, or rename) `src` to `dst`, resolving a clash with
+/// `policy`. Journals the change, and for Replace the trashing of the file
+/// that was there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn journaled_change(
     env: &Env<'_>,
     op: &str,
     seq: &mut u32,
+    kind: ActionKind,
     src: &Path,
     dst: &Path,
     size: u64,
@@ -177,7 +236,7 @@ pub(crate) fn journaled_move(
     *seq += 1;
     let row = JournalRow {
         seq: my_seq,
-        action: ActionKind::Move,
+        action: kind,
         src: src.to_string_lossy().into_owned(),
         dst: Some(dst.to_string_lossy().into_owned()),
         size,
@@ -210,7 +269,12 @@ pub(crate) fn journaled_move(
     let mut target = dst.to_path_buf();
     let mut replaced = false;
     for _ in 0..1000 {
-        match fp_fs::ops::move_file(src, &target) {
+        let res = if kind == ActionKind::Copy {
+            fp_fs::ops::copy_file(src, &target)
+        } else {
+            fp_fs::ops::move_file(src, &target)
+        };
+        match res {
             Ok(()) => {
                 finish(ItemOutcome::Done, Some(&target), None);
                 return Step::Done(target);
@@ -224,36 +288,11 @@ pub(crate) fn journaled_move(
                     if !replaced && std::fs::metadata(&target).is_ok_and(|m| m.is_file()) =>
                 {
                     replaced = true;
-                    let tseq = *seq;
-                    *seq += 1;
-                    let trow = JournalRow {
-                        seq: tseq,
-                        action: ActionKind::Trash,
-                        src: target.to_string_lossy().into_owned(),
-                        dst: None,
-                        size: std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0),
-                        mtime: mtime_of(&target),
-                        status: ItemOutcome::Pending,
-                        error_code: None,
-                    };
-                    let _ = env.store.journal_begin(op, &trow);
-                    if let Err(msg) = (env.trash)(&target) {
-                        tracing::warn!(error = %msg, "couldn't move the file being replaced to the Trash");
+                    if let Step::Failed(_) = journaled_trash(env, op, seq, &target) {
                         let err = AppError::new(ErrorCode::FileInUse, "The file being replaced couldn't be moved to the Trash, so it was left alone.");
-                        let _ = env.store.journal_end(
-                            op,
-                            tseq,
-                            ItemOutcome::Failed,
-                            None,
-                            None,
-                            Some(err.code.as_str()),
-                        );
                         finish(ItemOutcome::Failed, None, Some(&err));
                         return Step::Failed(err);
                     }
-                    let _ = env
-                        .store
-                        .journal_end(op, tseq, ItemOutcome::Done, None, None, None);
                 }
                 // Keep both, or something reappeared after a replace.
                 _ => target = fp_fs::ops::unique_name(dst, 2, &|_| false),
@@ -270,19 +309,11 @@ pub(crate) fn journaled_move(
     Step::Failed(err)
 }
 
-/// One-line summary for History and the completion toast.
-pub fn describe(
-    kind: OperationKind,
-    c_succeeded: u32,
-    skipped: u32,
-    failed: u32,
-    cancelled: bool,
-) -> String {
+/// One-line summary for History and the completion toast, e.g.
+/// "12 files moved to the Trash. 2 skipped.".
+pub fn describe(verb: &str, succeeded: u32, skipped: u32, failed: u32, cancelled: bool) -> String {
     let files = |n: u32| format!("{n} file{}", if n == 1 { "" } else { "s" });
-    let mut s = match kind {
-        OperationKind::Undo => format!("{} put back.", files(c_succeeded)),
-        _ => format!("{} moved into category folders.", files(c_succeeded)),
-    };
+    let mut s = format!("{} {verb}.", files(succeeded));
     if skipped > 0 {
         s.push_str(&format!(" {skipped} skipped."));
     }
@@ -307,25 +338,62 @@ pub(crate) fn final_status(c: &Counts, cancelled: bool) -> OperationStatus {
     }
 }
 
-/// Keep the scan's file list matching the disk after moves.
-pub(crate) fn sync_records(store: &Store, sp: &StoredPlan, moved: &[(String, PathBuf)]) {
-    let (Some(_), Some(root)) = (&sp.scan_id, &sp.scan_root) else {
+/// A change on disk, for keeping a scan's file list current.
+#[derive(Debug, Clone)]
+pub(crate) enum Change {
+    Moved(PathBuf, PathBuf),
+    Copied(PathBuf, PathBuf),
+    Removed(PathBuf),
+    Restored(PathBuf),
+}
+
+fn rel(root: &Path, p: &Path) -> Option<String> {
+    let r = p.strip_prefix(root).ok()?;
+    let parts: Vec<String> = r
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(parts.join("/"))
+}
+
+/// Keep the scan's file list matching the disk.
+pub(crate) fn sync_records(store: &Store, sp: &StoredPlan, changes: &[Change]) {
+    let (Some(scan), Some(root)) = (&sp.scan_id, &sp.scan_root) else {
         return;
     };
-    for (file_id, path) in moved {
-        let res = match path.strip_prefix(root) {
-            Ok(rel) => {
-                let rel: Vec<String> = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                store.file_relocate(file_id, &rel.join("/"))
+    for c in changes {
+        let res = match c {
+            Change::Moved(from, to) => match (rel(root, from), rel(root, to)) {
+                (Some(f), Some(t)) => store
+                    .file_move_rel(scan, &f, &t)
+                    .and_then(|_| store.file_set_removed(scan, &t, false)),
+                (Some(f), None) => store.file_set_removed(scan, &f, true),
+                (None, Some(t)) => store.file_set_removed(scan, &t, false),
+                (None, None) => Ok(()),
+            },
+            Change::Copied(from, to) => match (rel(root, from), rel(root, to)) {
+                (Some(f), Some(t)) => store.file_copy_rel(scan, &f, &t),
+                _ => Ok(()),
+            },
+            Change::Removed(p) => {
+                rel(root, p).map_or(Ok(()), |r| store.file_set_removed(scan, &r, true))
             }
-            Err(_) => store.file_remove(file_id),
+            Change::Restored(p) => {
+                rel(root, p).map_or(Ok(()), |r| store.file_set_removed(scan, &r, false))
+            }
         };
         if let Err(e) = res {
             tracing::warn!(error = %e, "scan record not updated");
         }
+    }
+}
+
+pub(crate) fn phase_for(a: ActionKind) -> OpPhase {
+    match a {
+        ActionKind::Move => OpPhase::Moving,
+        ActionKind::Copy => OpPhase::Copying,
+        ActionKind::Rename => OpPhase::Renaming,
+        ActionKind::Trash => OpPhase::Trashing,
     }
 }
 
@@ -356,6 +424,7 @@ pub fn apply(env: &Env<'_>, op: &str, sp: &StoredPlan, token: &CancellationToken
             },
             false,
             OperationStatus::Failed,
+            "changed",
             "",
         );
     }
@@ -378,12 +447,16 @@ pub fn apply(env: &Env<'_>, op: &str, sp: &StoredPlan, token: &CancellationToken
             cancelled = true;
             break;
         }
-        prog.emit(env, op, OpPhase::Moving, i as u32, bytes, i == 0);
+        prog.emit(env, op, phase_for(it.action), i as u32, bytes, i == 0);
         match run_item(env, op, &mut seq, it) {
             Step::Done(to) => {
                 c.succeeded += 1;
                 bytes += it.size;
-                moved.push((it.file_id.clone(), to));
+                moved.push(match it.action {
+                    ActionKind::Copy => Change::Copied(it.src.clone(), to),
+                    ActionKind::Trash => Change::Removed(it.src.clone()),
+                    _ => Change::Moved(it.src.clone(), to),
+                });
             }
             Step::Skipped => c.skipped += 1,
             Step::Failed(e) => {
@@ -392,30 +465,41 @@ pub fn apply(env: &Env<'_>, op: &str, sp: &StoredPlan, token: &CancellationToken
             }
         }
     }
+    let last_phase = sp
+        .items
+        .first()
+        .map_or(OpPhase::Moving, |i| phase_for(i.action));
     prog.emit(
         env,
         op,
-        OpPhase::Moving,
+        last_phase,
         c.succeeded + c.failed + c.skipped,
         bytes,
         true,
     );
     sync_records(env.store, sp, &moved);
     let status = final_status(&c, cancelled);
-    finished(env, op, kind, c, cancelled, status, "")
+    let verb = if sp.verb.is_empty() {
+        "changed"
+    } else {
+        &sp.verb
+    };
+    finished(env, op, kind, c, cancelled, status, verb, "")
 }
 
 fn run_item(env: &Env<'_>, op: &str, seq: &mut u32, it: &PlanItem) -> Step {
     match (it.action, &it.dst) {
-        (ActionKind::Move | ActionKind::Rename, Some(dst)) => {
-            journaled_move(env, op, seq, &it.src, dst, it.size, it.policy)
+        (ActionKind::Move | ActionKind::Rename | ActionKind::Copy, Some(dst)) => {
+            journaled_change(env, op, seq, it.action, &it.src, dst, it.size, it.policy)
         }
+        (ActionKind::Trash, _) => journaled_trash(env, op, seq, &it.src),
         _ => Step::Failed(AppError::internal(
-            "This kind of change isn't supported yet.",
+            "This change is missing its destination.",
         )),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finished(
     env: &Env<'_>,
     op: &str,
@@ -423,14 +507,16 @@ pub(crate) fn finished(
     c: Counts,
     cancelled: bool,
     status: OperationStatus,
+    verb: &str,
     note: &str,
 ) -> OpCompleted {
-    let detail = describe(kind, c.succeeded, c.skipped, c.failed, cancelled) + note;
+    let detail = describe(verb, c.succeeded, c.skipped, c.failed, cancelled) + note;
     if let Err(e) = env.store.operation_finish(op, status, &detail) {
         tracing::error!(error = %e, "operation result not saved");
     }
     tracing::info!(
         operation = op,
+        ?kind,
         ?status,
         succeeded = c.succeeded,
         failed = c.failed,

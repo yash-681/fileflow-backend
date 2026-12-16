@@ -105,6 +105,37 @@ impl Store {
         Ok(())
     }
 
+    /// Remember what a sent transfer was built from (for Retry after restart).
+    pub fn transfer_set_source(&self, id: &str, paths: &[std::path::PathBuf]) -> StoreResult<()> {
+        let json = serde_json::to_string(
+            &paths
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".into());
+        self.conn().execute(
+            "UPDATE transfers SET source_paths = ?2 WHERE id = ?1",
+            params![id, json],
+        )?;
+        Ok(())
+    }
+
+    pub fn transfer_source(&self, id: &str) -> StoreResult<Option<Vec<std::path::PathBuf>>> {
+        let json: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT source_paths FROM transfers WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(json
+            .and_then(|j| serde_json::from_str::<Vec<String>>(&j).ok())
+            .map(|v| v.into_iter().map(std::path::PathBuf::from).collect()))
+    }
+
     pub fn transfer_get(&self, id: &str) -> StoreResult<Option<TransferSummary>> {
         Ok(self
             .conn()

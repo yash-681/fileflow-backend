@@ -13,18 +13,10 @@ fn exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-#[cfg(unix)]
+/// Two names for one file (a move linked the new name but hadn't yet
+/// removed the old one). Works on macOS, Linux and Windows.
 fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    false
+    same_file::is_same_file(a, b).unwrap_or(false)
 }
 
 /// Returns how many operations were settled.
@@ -41,6 +33,17 @@ pub fn recover(store: &Store) -> usize {
         for r in rows.iter().filter(|r| r.status == ItemOutcome::Pending) {
             let src = Path::new(&r.src);
             let (status, dst) = match (r.action, r.dst.as_deref().map(Path::new)) {
+                (ActionKind::Copy, Some(dst)) => {
+                    let mut tmp = dst.as_os_str().to_os_string();
+                    tmp.push(fp_fs::ops::TMP_SUFFIX);
+                    let _ = std::fs::remove_file(&tmp);
+                    // A copy only appears under its name once complete.
+                    if exists(dst) {
+                        (ItemOutcome::Done, Some(dst))
+                    } else {
+                        (ItemOutcome::Failed, None)
+                    }
+                }
                 (ActionKind::Move | ActionKind::Rename, Some(dst)) => {
                     // Leftover from a cross-volume copy.
                     let mut tmp = dst.as_os_str().to_os_string();
@@ -93,7 +96,7 @@ pub fn recover(store: &Store) -> usize {
         } else {
             OperationStatus::Partial
         };
-        let detail = describe(op.kind, ok, skipped, failed, false)
+        let detail = describe("changed", ok, skipped, failed, false)
             + " Interrupted: FilePorter closed before it finished.";
         let _ = store.operation_finish(&op.id, status, &detail);
         tracing::warn!(operation = %op.id, ok, failed, "settled an interrupted operation");

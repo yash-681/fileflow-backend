@@ -58,10 +58,44 @@ pub struct DuplicateGroup {
     pub content_hash: String,
     #[ts(type = "number")]
     pub size_bytes: u64,
+    /// The suggested copy first, then by path. At most
+    /// [`DUPLICATE_GROUP_FILES`] in `duplicates_list`; `fileCount` is the
+    /// group's real size.
     pub files: Vec<FileItem>,
-    /// The copy suggested to keep (oldest by default). Always one per group.
+    /// Copies in the group (may be more than `files.len()`).
+    pub file_count: u32,
+    /// The copy suggested to keep (oldest by default). Always one per group,
+    /// and always included in `files`.
     pub suggested_keep_id: String,
     /// Space freed by removing every copy except one.
+    #[ts(type = "number")]
+    pub recoverable_bytes: u64,
+}
+
+/// Files listed per group in `duplicates_list`.
+pub const DUPLICATE_GROUP_FILES: usize = 50;
+
+/// `duplicates_list` request: one page of groups, most space to free first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DuplicatesListRequest {
+    pub scan_id: String,
+    #[serde(flatten)]
+    pub page: PageRequest,
+}
+
+/// `duplicates_list` response: a page of groups plus totals for all of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DuplicatesPage {
+    pub items: Vec<DuplicateGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
+    pub group_count: u32,
+    pub file_count: u32,
     #[ts(type = "number")]
     pub recoverable_bytes: u64,
 }
@@ -223,7 +257,13 @@ pub struct Plan {
     pub plan_id: String,
     pub kind: PlanKind,
     pub title: String,
+    /// The first [`PLAN_PREVIEW_ACTIONS`] actions; page through the rest with
+    /// `plan_actions`. `actionCount` is the total.
     pub actions: Vec<PlannedAction>,
+    /// Cursor for `plan_actions` when `actions` holds only the first part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_actions_cursor: Option<String>,
     pub action_count: u32,
     pub conflict_count: u32,
     #[ts(type = "number")]
@@ -241,6 +281,17 @@ pub struct Plan {
 pub struct ApplyRequest {
     pub plan_id: String,
     /// Must be `true` if the plan has `needsReplaceConfirmation`.
+    #[serde(default)]
+    pub confirm_replace: bool,
+}
+
+/// Apply only explicitly selected actions from a categorization plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ApplySelectedRequest {
+    pub plan_id: String,
+    pub action_ids: Vec<String>,
     #[serde(default)]
     pub confirm_replace: bool,
 }
@@ -330,8 +381,37 @@ pub struct OperationItem {
 #[ts(export)]
 pub struct OperationDetail {
     pub summary: OperationSummary,
+    /// One page of the operation's files (see `OperationDetailRequest`).
     pub items: Vec<OperationItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
 }
+
+/// `operation_detail` request. Without a cursor, returns the summary and the
+/// first page of items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OperationDetailRequest {
+    pub id: String,
+    #[serde(flatten)]
+    pub page: PageRequest,
+}
+
+/// `plan_actions` request: a page of a plan's actions. Previews carry only
+/// the first [`PLAN_PREVIEW_ACTIONS`]; `actionCount` is the total.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlanActionsRequest {
+    pub plan_id: String,
+    #[serde(flatten)]
+    pub page: PageRequest,
+}
+
+/// Actions included in a preview's `Plan.actions`.
+pub const PLAN_PREVIEW_ACTIONS: usize = 100;
 
 /// `history_list` request.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

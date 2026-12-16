@@ -95,7 +95,13 @@ pub fn scan(
             if include_hidden || platform::icloud_stub_name(&name).is_some() {
                 return true;
             }
-            !is_hidden(&name, e.metadata().ok().as_ref())
+            if name.starts_with('.') {
+                return false;
+            }
+            // Folders are checked here so a hidden one is skipped whole. Files
+            // are checked below with the metadata read for them anyway, so
+            // each file costs one lstat, not two.
+            !e.file_type().is_dir() || !is_hidden(&name, e.metadata().ok().as_ref())
         });
 
     for entry in walker {
@@ -120,7 +126,20 @@ pub fn scan(
             on_progress(&stats);
             continue;
         }
-        match file_from_entry(root, entry.path(), ft.is_symlink()) {
+        // walkdir doesn't follow links, so this is the entry itself (lstat).
+        let Ok(meta) = entry.metadata() else {
+            stats.skipped += 1;
+            on_progress(&stats);
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy();
+        if !include_hidden
+            && platform::icloud_stub_name(&name).is_none()
+            && is_hidden(&name, Some(&meta))
+        {
+            continue;
+        }
+        match file_from_entry(root, entry.path(), ft.is_symlink(), &meta) {
             Some(file) => {
                 stats.files += 1;
                 stats.bytes += file.size_bytes;
@@ -137,13 +156,16 @@ fn is_hidden(name: &str, meta: Option<&std::fs::Metadata>) -> bool {
     name.starts_with('.') || meta.is_some_and(|m| platform::attributes(m).hidden)
 }
 
-fn file_from_entry(root: &Path, path: &Path, is_symlink: bool) -> Option<ScannedFile> {
-    // symlink_metadata: describe the link itself, never its target.
-    let meta = std::fs::symlink_metadata(path).ok()?;
+fn file_from_entry(
+    root: &Path,
+    path: &Path,
+    is_symlink: bool,
+    meta: &std::fs::Metadata,
+) -> Option<ScannedFile> {
     let rel = path.strip_prefix(root).ok()?;
     let rel_path = rel_to_string(rel)?;
     let raw_name = path.file_name()?.to_str()?;
-    let attrs = platform::attributes(&meta);
+    let attrs = platform::attributes(meta);
 
     let (name, stub) = match platform::icloud_stub_name(raw_name) {
         Some(real) => (real.to_string(), true),
@@ -164,7 +186,7 @@ fn file_from_entry(root: &Path, path: &Path, is_symlink: bool) -> Option<Scanned
         size_bytes: if stub { 0 } else { meta.len() },
         created: meta.created().ok(),
         modified: meta.modified().ok(),
-        is_hidden: !stub && is_hidden(&name, Some(&meta)),
+        is_hidden: !stub && is_hidden(&name, Some(meta)),
         is_symlink,
         is_placeholder: stub || attrs.placeholder,
         name,

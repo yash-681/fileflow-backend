@@ -22,6 +22,8 @@ pub struct FileRecord {
     pub root: PathBuf,
     pub is_hidden: bool,
     pub content_hash: Option<String>,
+    /// First-64-KB hash prefix from a duplicate check (see `files_set_hashes`).
+    pub partial_hash: Option<String>,
 }
 
 impl FileRecord {
@@ -58,7 +60,7 @@ fn kind_from(s: &str) -> FileKind {
 const SELECT: &str =
     "SELECT fl.id, fl.name, fl.rel_path, fl.extension, fl.size_bytes, fl.created_at,
         fl.modified_at, fl.file_kind, fl.is_placeholder, fl.is_symlink, fl.is_hidden,
-        fl.content_hash, g.id, g.path
+        fl.content_hash, g.id, g.path, fl.partial_hash
     FROM files fl
     JOIN scans s ON s.id = fl.scan_id
     JOIN granted_folders g ON g.id = s.folder_id";
@@ -86,10 +88,16 @@ fn file_from_row(r: &Row<'_>) -> rusqlite::Result<FileRecord> {
         rel_path,
         is_hidden: r.get(10)?,
         content_hash: r.get(11)?,
+        partial_hash: r.get(14)?,
         folder_id: r.get(12)?,
         root,
     })
 }
+
+/// Duplicate groups of scan `?1`: `size_bytes, content_hash, n` (copies).
+const DUP_KEYS: &str = "SELECT size_bytes, content_hash, COUNT(*) AS n FROM files
+    WHERE scan_id = ?1 AND removed_at IS NULL AND content_hash IS NOT NULL
+    GROUP BY size_bytes, content_hash HAVING COUNT(*) > 1";
 
 /// Escape `%`, `_` and `\` for a `LIKE … ESCAPE '\'` pattern.
 fn like_escape(s: &str) -> String {
@@ -105,7 +113,7 @@ fn like_escape(s: &str) -> String {
 
 /// Cursors are opaque to the UI; internally `o<offset>`. Scan results don't
 /// change after completion, so offsets are stable.
-pub(crate) fn parse_cursor(c: Option<&str>) -> Result<u32, AppError> {
+pub fn parse_cursor(c: Option<&str>) -> Result<u32, AppError> {
     match c {
         None => Ok(0),
         Some(c) => c
@@ -160,7 +168,7 @@ impl Store {
         };
         let limit = req.page.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
 
-        let mut sql = format!("{SELECT} WHERE fl.scan_id = ?");
+        let mut sql = format!("{SELECT} WHERE fl.scan_id = ? AND fl.removed_at IS NULL");
         let mut args: Vec<Box<dyn ToSql>> = vec![Box::new(req.scan_id.clone())];
         if let Some(kind) = req.kind {
             sql.push_str(" AND fl.file_kind = ?");
@@ -186,10 +194,9 @@ impl Store {
             FileSortKey::Name => format!("fl.name_key {dir}"),
             FileSortKey::Kind => format!("fl.file_kind {dir}, fl.name_key ASC"),
             FileSortKey::Size => format!("fl.size_bytes {dir}, fl.name_key ASC"),
-            // Files without a timestamp sort last either way.
-            FileSortKey::Modified => {
-                format!("fl.modified_at IS NULL, fl.modified_at {dir}, fl.name_key ASC")
-            }
+            // Files without a timestamp sort last either way. Written as
+            // NULLS LAST (not `modified_at IS NULL, …`) so the index is used.
+            FileSortKey::Modified => format!("fl.modified_at {dir} NULLS LAST, fl.name_key ASC"),
             FileSortKey::Location => format!("fl.rel_path {dir}"),
         };
         // Fetch one extra row to know whether there is a next page.
@@ -216,7 +223,7 @@ impl Store {
     pub fn files_for_scan(&self, scan_id: &str) -> StoreResult<Vec<FileRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "{SELECT} WHERE fl.scan_id = ?1 ORDER BY fl.rel_path"
+            "{SELECT} WHERE fl.scan_id = ?1 AND fl.removed_at IS NULL ORDER BY fl.rel_path"
         ))?;
         let rows = stmt
             .query_map(params![scan_id], file_from_row)?
@@ -224,28 +231,276 @@ impl Store {
         Ok(rows)
     }
 
-    /// A file was moved inside its scanned folder: keep the result current.
-    pub fn file_relocate(&self, file_id: &str, new_rel: &str) -> StoreResult<()> {
-        let name = new_rel.rsplit('/').next().unwrap_or(new_rel);
+    /// Every file in a scan by relative path, read 5,000 rows at a time so a
+    /// big scan never sits in memory whole (the connection isn't held between
+    /// chunks).
+    pub fn files_iter(&self, scan_id: &str) -> ScanFiles<'_> {
+        ScanFiles {
+            store: self,
+            scan_id: scan_id.to_string(),
+            after: None,
+            buf: Vec::new().into_iter(),
+            done: false,
+        }
+    }
+
+    fn files_after(
+        &self,
+        scan_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<FileRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "{SELECT} WHERE fl.scan_id = ?1 AND fl.removed_at IS NULL AND fl.rel_path > ?2
+             ORDER BY fl.rel_path LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![scan_id, after.unwrap_or(""), limit], file_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A file moved within the scanned folder (by relative path).
+    pub fn file_move_rel(&self, scan_id: &str, from: &str, to: &str) -> StoreResult<()> {
+        let name = to.rsplit('/').next().unwrap_or(to);
         self.conn().execute(
-            "UPDATE files SET rel_path = ?2, name = ?3, name_key = ?4 WHERE id = ?1",
-            params![file_id, new_rel, name, fp_core::text::name_key(name)],
+            "UPDATE files SET rel_path = ?3, name = ?4, name_key = ?5
+             WHERE scan_id = ?1 AND rel_path = ?2 AND removed_at IS NULL",
+            params![scan_id, from, to, name, fp_core::text::name_key(name)],
         )?;
         Ok(())
     }
 
-    /// A file left its scanned folder.
-    pub fn file_remove(&self, file_id: &str) -> StoreResult<()> {
+    /// Mark a file gone from (or back in) the scanned folder.
+    pub fn file_set_removed(&self, scan_id: &str, rel: &str, removed: bool) -> StoreResult<()> {
+        let sql = if removed {
+            "UPDATE files SET removed_at = ?3 WHERE scan_id = ?1 AND rel_path = ?2 AND removed_at IS NULL"
+        } else {
+            // ?3 unused when restoring; keep the parameter count fixed.
+            "UPDATE files SET removed_at = NULL WHERE scan_id = ?1 AND rel_path = ?2 AND removed_at IS NOT NULL AND ?3 IS NOT NULL"
+        };
         self.conn()
-            .execute("DELETE FROM files WHERE id = ?1", params![file_id])?;
+            .execute(sql, params![scan_id, rel, fp_core::time::now()])?;
         Ok(())
+    }
+
+    /// A copy of `from` now exists at `to` in the same folder.
+    pub fn file_copy_rel(&self, scan_id: &str, from: &str, to: &str) -> StoreResult<()> {
+        let name = to.rsplit('/').next().unwrap_or(to);
+        self.conn().execute(
+            "INSERT INTO files(id, scan_id, rel_path, name, name_key, extension, size_bytes, created_at,
+                modified_at, file_kind, is_hidden, is_symlink, is_placeholder, content_hash, hashed_at)
+             SELECT ?4, scan_id, ?3, ?5, ?6, extension, size_bytes, created_at, modified_at, file_kind,
+                is_hidden, is_symlink, is_placeholder, content_hash, hashed_at
+             FROM files WHERE scan_id = ?1 AND rel_path = ?2 AND removed_at IS NULL",
+            params![scan_id, from, to, ids::new_id(ids::FILE), name, fp_core::text::name_key(name)],
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------- duplicates
+
+    /// Sizes worth hashing, ascending, with how many files have each: sizes
+    /// shared by at least two files that aren't empty, symlinks or cloud
+    /// placeholders. Small (one pair per size), so callers can then load the
+    /// files a few sizes at a time with [`Store::dup_candidates_between`].
+    pub fn dup_sizes(&self, scan_id: &str) -> StoreResult<Vec<(u64, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT size_bytes, COUNT(*) FROM files WHERE scan_id = ?1 AND removed_at IS NULL
+               AND size_bytes > 0 AND is_symlink = 0 AND is_placeholder = 0
+             GROUP BY size_bytes HAVING COUNT(*) > 1 ORDER BY size_bytes",
+        )?;
+        let rows = stmt
+            .query_map(params![scan_id], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Hashing candidates with `lo <= size <= hi`, by size then path. Includes
+    /// sizes held by a single file in that range; callers group by size.
+    pub fn dup_candidates_between(
+        &self,
+        scan_id: &str,
+        lo: u64,
+        hi: u64,
+    ) -> StoreResult<Vec<FileRecord>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "{SELECT} WHERE fl.scan_id = ?1 AND fl.removed_at IS NULL
+               AND fl.size_bytes BETWEEN ?2 AND ?3
+               AND fl.is_symlink = 0 AND fl.is_placeholder = 0
+             ORDER BY fl.size_bytes, fl.rel_path"
+        ))?;
+        let rows = stmt
+            .query_map(params![scan_id, lo as i64, hi as i64], file_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Record `(file id, first-64-KB hash, full hash)` in one transaction.
+    pub fn files_set_hashes(
+        &self,
+        hashes: &[(String, Option<String>, Option<String>)],
+    ) -> StoreResult<()> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let now = fp_core::time::now();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE files SET partial_hash = ?2, content_hash = ?3, hashed_at = ?4 WHERE id = ?1",
+            )?;
+            for (id, partial, full) in hashes {
+                stmt.execute(params![id, partial, full, full.as_ref().map(|_| &now)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Duplicate groups (files sharing size and full hash): how many groups,
+    /// files in them, and bytes freed by keeping one copy of each.
+    pub fn dup_totals(&self, scan_id: &str) -> StoreResult<(u32, u32, u64)> {
+        Ok(self.conn().query_row(
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(n), 0), COALESCE(SUM(size_bytes * (n - 1)), 0)
+                 FROM ({DUP_KEYS})"
+            ),
+            params![scan_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)),
+        )?)
+    }
+
+    /// One page of duplicate groups as `(size, hash, copies)`, most space
+    /// to free first.
+    pub fn dup_group_keys(
+        &self,
+        scan_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> StoreResult<Vec<(u64, String, u32)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT size_bytes, content_hash, n FROM ({DUP_KEYS})
+             ORDER BY size_bytes * (n - 1) DESC, size_bytes DESC, content_hash
+             LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![scan_id, limit, offset], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Files of one duplicate group: the copy to suggest keeping first
+    /// (oldest modified, then shortest path), then the rest by path, at most
+    /// `limit` in all (`None`: every file).
+    pub fn dup_group_files(
+        &self,
+        scan_id: &str,
+        size: u64,
+        hash: &str,
+        limit: Option<u32>,
+    ) -> StoreResult<Vec<FileRecord>> {
+        let conn = self.conn();
+        let base = format!(
+            "{SELECT} WHERE fl.scan_id = ?1 AND fl.size_bytes = ?2 AND fl.content_hash = ?3
+               AND fl.removed_at IS NULL"
+        );
+        let mut keep = conn.prepare_cached(&format!(
+            "{base} ORDER BY fl.modified_at IS NULL, fl.modified_at, length(fl.rel_path), fl.rel_path LIMIT 1"
+        ))?;
+        let Some(first) = keep
+            .query_row(params![scan_id, size as i64, hash], file_from_row)
+            .optional()?
+        else {
+            return Ok(vec![]);
+        };
+        let rest_limit = limit.map_or(-1, |l| i64::from(l.saturating_sub(1)));
+        // `+rel_path`: sort the group's few rows instead of letting SQLite
+        // walk the whole scan in path-index order (85 ms -> <1 ms per group).
+        let mut rest = conn.prepare_cached(&format!(
+            "{base} AND fl.id <> ?4 ORDER BY +fl.rel_path LIMIT ?5"
+        ))?;
+        let mut files = vec![first];
+        let id = files[0].item.id.clone();
+        for r in rest.query_map(
+            params![scan_id, size as i64, hash, id, rest_limit],
+            file_from_row,
+        )? {
+            files.push(r?);
+        }
+        Ok(files)
+    }
+
+    /// Every file of each duplicate group that contains one of `file_ids`.
+    pub fn dup_groups_for_files(
+        &self,
+        scan_id: &str,
+        file_ids: &[String],
+    ) -> StoreResult<Vec<Vec<FileRecord>>> {
+        let mut keys: Vec<(u64, String)> = Vec::new();
+        {
+            let conn = self.conn();
+            let mut stmt = conn.prepare_cached(
+                "SELECT size_bytes, content_hash FROM files
+                 WHERE id = ?1 AND scan_id = ?2 AND removed_at IS NULL AND content_hash IS NOT NULL",
+            )?;
+            for id in file_ids {
+                if let Some(k) = stmt
+                    .query_row(params![id, scan_id], |r| {
+                        Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
+                    })
+                    .optional()?
+                {
+                    keys.push(k);
+                }
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        let mut groups = Vec::new();
+        for (size, hash) in keys {
+            let files = self.dup_group_files(scan_id, size, &hash, None)?;
+            if files.len() > 1 {
+                groups.push(files);
+            }
+        }
+        Ok(groups)
+    }
+
+    pub fn scan_mark_dupes_checked(&self, scan_id: &str) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE scans SET dupes_checked_at = ?2 WHERE id = ?1",
+            params![scan_id, fp_core::time::now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn scan_dupes_checked(&self, scan_id: &str) -> StoreResult<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT dupes_checked_at IS NOT NULL FROM scans WHERE id = ?1",
+                params![scan_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// File count and bytes per kind for a scan.
     pub fn kind_totals(&self, scan_id: &str) -> StoreResult<Vec<(FileKind, u32, u64)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT file_kind, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files WHERE scan_id = ?1 GROUP BY file_kind",
+            "SELECT file_kind, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files WHERE scan_id = ?1 AND removed_at IS NULL GROUP BY file_kind",
         )?;
         let rows = stmt
             .query_map(params![scan_id], |r| {
@@ -263,7 +518,9 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                &format!("{SELECT} WHERE fl.id = ?1 AND g.revoked_at IS NULL"),
+                &format!(
+                    "{SELECT} WHERE fl.id = ?1 AND fl.removed_at IS NULL AND g.revoked_at IS NULL"
+                ),
                 params![file_id],
                 file_from_row,
             )
@@ -272,10 +529,47 @@ impl Store {
 
     pub fn files_count(&self, scan_id: &str) -> StoreResult<u32> {
         Ok(self.conn().query_row(
-            "SELECT COUNT(*) FROM files WHERE scan_id = ?1",
+            "SELECT COUNT(*) FROM files WHERE scan_id = ?1 AND removed_at IS NULL",
             params![scan_id],
             |r| r.get(0),
         )?)
+    }
+}
+
+/// Iterator from [`Store::files_iter`].
+pub struct ScanFiles<'a> {
+    store: &'a Store,
+    scan_id: String,
+    after: Option<String>,
+    buf: std::vec::IntoIter<FileRecord>,
+    done: bool,
+}
+
+impl Iterator for ScanFiles<'_> {
+    type Item = StoreResult<FileRecord>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(f) = self.buf.next() {
+            return Some(Ok(f));
+        }
+        if self.done {
+            return None;
+        }
+        match self
+            .store
+            .files_after(&self.scan_id, self.after.as_deref(), 5000)
+        {
+            Err(e) => {
+                self.done = true;
+                Some(Err(e))
+            }
+            Ok(page) => {
+                self.done = page.len() < 5000;
+                self.after = page.last().map(|f| f.rel_path.clone());
+                self.buf = page.into_iter();
+                self.buf.next().map(Ok)
+            }
+        }
     }
 }
 
@@ -304,6 +598,64 @@ mod tests {
             is_symlink: false,
             is_placeholder: false,
         }
+    }
+
+    /// A rescan replaces the old rows and the file gives the space back
+    /// (incremental auto-vacuum + WAL truncation), instead of growing.
+    #[test]
+    fn rescans_do_not_grow_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("t.db");
+        let s = Store::open(&db).unwrap();
+        let f = s.folder_grant(Path::new("/x"), "x").unwrap();
+        let rows: Vec<ScannedFile> = (0..5000)
+            .map(|i| {
+                file(
+                    &format!("deep/folder/name/file-{i:05}.txt"),
+                    i,
+                    FileKind::Document,
+                    None,
+                )
+            })
+            .collect();
+        let counts = ScanCounts {
+            files: 5000,
+            folders: 3,
+            bytes: 0,
+            skipped: 0,
+        };
+        let on_disk = || -> u64 {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.metadata().unwrap().len())
+                .sum()
+        };
+        let mut sizes = Vec::new();
+        for round in 0..3 {
+            let id = format!("scan-{round}");
+            s.scan_create(&id, &format!("op-{round}"), &f.id, false)
+                .unwrap();
+            for chunk in rows.chunks(2000) {
+                s.files_insert(&id, chunk).unwrap();
+            }
+            s.scan_complete(&id, counts).unwrap();
+            sizes.push(on_disk());
+        }
+        let free: i64 = s
+            .conn()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(free, 0, "freed pages returned");
+        assert!(
+            sizes[2] < sizes[0] * 3 / 2,
+            "rescans stay about one scan's size: {sizes:?}"
+        );
+        // Aborting a scan gives its rows back too.
+        s.scan_create("scan-x", "op-x", &f.id, false).unwrap();
+        s.files_insert("scan-x", &rows).unwrap();
+        s.scan_abort("scan-x", ScanStatus::Cancelled).unwrap();
+        assert!(on_disk() < sizes[0] * 3 / 2);
     }
 
     fn setup() -> (Store, String) {

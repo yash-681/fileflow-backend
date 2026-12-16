@@ -2,3 +2,5 @@
 //! same in the app and in tests.
 
 pub mod scan;
+#[cfg(test)]
+mod scan_bench;

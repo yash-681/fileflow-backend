@@ -31,13 +31,22 @@ On Windows, use the MSVC toolchain (the rustup default), not GNU. Run commands f
 
 ## 2. Build and run
 
+The app window loads the real frontend ([rajbishaw/fileporter-frontend](https://github.com/rajbishaw/fileporter-frontend)), which must sit next to this checkout as `fileporter-frontend`:
+
 ```bash
-git clone <repo-url> fileporter-backend
-cd fileporter-backend
-cargo run -p fileporter
+git clone https://github.com/rajbishaw/fileporter-frontend.git fileporter-frontend
+git clone -b develop https://github.com/yash-681/fileflow-backend.git fileporter-backend
+
+# Terminal 1: the frontend dev server (port 1420)
+cd fileporter-frontend && npm install && npm run dev
+
+# Terminal 2: the backend app window
+cd fileporter-backend && cargo run -p fileporter
 ```
 
-The first build takes a few minutes. It opens a window called **FilePorter** that loads the temporary UI from `ui-dev/` (the clickable prototype wired to the backend).
+The first build takes a few minutes. Debug builds load `http://localhost:1420`, so start the frontend first (otherwise the window is blank; reload it with Cmd/Ctrl+R once Vite is up). Release builds bundle `../fileporter-frontend/dist` (run `npm run build` there first).
+
+`ui-dev/` (the older clickable prototype) is no longer loaded by the app. It still works in a browser for reference.
 
 Other ways to run:
 
@@ -88,6 +97,8 @@ Logs are written to `fileporter.log.<date>` (rotated daily). Debug builds also p
 | `FILEPORTER_DATA_DIR` | Use this folder for data instead of the app data dir. Logs then go to `<dir>/logs`. Gives a fully separate instance (own database, identity and logs). | Tauri app data dir |
 | `FILEPORTER_PORT` | Preferred TCP port for sharing. If it's taken, the app picks any free port. | `47800` |
 | `FILEPORTER_LOG` | Log filter (`tracing` `EnvFilter` syntax): `error`, `warn`, `info`, `debug`, `trace`, or per-crate like `info,fp_net=debug`. | Debug builds: `info,fileporter_lib=debug,fp_store=debug`. Release: `info`. |
+| `FILEPORTER_TRASH_DIR` | Send files to this folder instead of the real Trash / Recycle Bin (Replace, duplicates, undoing a copy). Handy while testing. | The system Trash |
+| `FILEPORTER_KEYCHAIN` | `1` keeps the device key in the macOS Keychain / Windows Credential Manager, `0` in a 0600 file in the data folder. | Release builds: `1` (macOS, Windows), unless `FILEPORTER_DATA_DIR` is set. Debug builds: `0`. |
 
 Examples:
 
@@ -165,15 +176,16 @@ Use it to see real payloads and errors before wiring a screen. `ui-dev/harness.j
 
 The Tauri config is `src-tauri/tauri.conf.json`. Paths in it are relative to `src-tauri/`.
 
-Today:
+Today (the frontend repo checked out next to this one):
 
 ```json
 "build": {
-  "frontendDist": "../ui-dev"
+  "devUrl": "http://localhost:1420",
+  "frontendDist": "../../fileporter-frontend/dist"
 }
 ```
 
-For a Vite (or similar) app in `ui/` at the repo root, change it to something like:
+For a Vite (or similar) app in `ui/` at the repo root instead, it would look like:
 
 ```json
 "build": {
@@ -195,7 +207,7 @@ Notes:
 
 - `app.withGlobalTauri` is `true`, so `window.__TAURI__` exists. If you use the npm packages (`@tauri-apps/api`), you can set it to `false`.
 - The window label is `main`. The capabilities file (`src-tauri/capabilities/default.json`) grants `core:default` to that window. That is enough for `invoke` and event `listen`. App commands don't need extra permissions.
-- **Restore the strict CSP when you replace `ui-dev`.** The prototype needs inline `onclick` handlers, so `tauri.conf.json` currently allows `'unsafe-inline'` scripts and sets `dangerousDisableAssetCspModification: true`. Remove both. See the CSP section of the integration guide.
+- The strict CSP is back (no `'unsafe-inline'`, no `dangerousDisableAssetCspModification`), now that the real frontend replaced `ui-dev`.
 - If your UI lives in a separate repo, point `frontendDist` / `devUrl` at it, or copy its build output in. Which layout we use is still an open question (see the integration guide).
 
 ## 9. Resetting state

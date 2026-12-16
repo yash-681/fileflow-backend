@@ -1,8 +1,8 @@
 //! Folder grants, scanning and the file browser.
 
 use fp_core::dto::{
-    CancelRequest, FileDetail, FileItem, FileListRequest, GrantFolderRequest, GrantFolderResponse,
-    GrantedFolder, IdRequest, Page, ScanRequest, ScanStarted, ScanSummary,
+    CancelRequest, FileDetail, FileItem, FileKind, FileListRequest, GrantFolderRequest,
+    GrantFolderResponse, GrantedFolder, IdRequest, Page, ScanRequest, ScanStarted, ScanSummary,
 };
 use fp_core::{ids, AppError, AppResult, ErrorCode};
 use fp_fs::guard::{is_volume_root, GuardError, PathGuard};
@@ -188,6 +188,28 @@ pub async fn files_get_metadata(
             content_hash: rec.content_hash.clone(),
             file: rec.item,
         })
+    })
+    .await
+}
+
+/// Return a bounded PNG thumbnail for a locally available scanned file.
+#[tauri::command]
+pub async fn files_thumbnail(
+    state: State<'_, AppState>,
+    req: IdRequest,
+) -> AppResult<Option<String>> {
+    let store = state.store.clone();
+    blocking(move || {
+        let rec = store.file_get(&req.id)?.ok_or_else(file_not_found)?;
+        if rec.item.is_placeholder || rec.item.is_symlink {
+            return Ok(None);
+        }
+        if rec.item.file_kind == FileKind::Image {
+            if let Some(image) = fp_fs::thumbnail::image(&rec.root, &rec.rel_path)? {
+                return Ok(Some(image));
+            }
+        }
+        fp_fs::thumbnail::native(&rec.root, &rec.rel_path)
     })
     .await
 }

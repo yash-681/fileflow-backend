@@ -90,6 +90,18 @@ fn journal_from_row(r: &Row<'_>) -> rusqlite::Result<JournalRow> {
     })
 }
 
+/// Per-operation counts (see `journal_counts`). Trash rows that belong to a
+/// Replace aren't counted as items.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JournalCounts {
+    pub items: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    /// Rows of any action still `done` (what an undo would reverse).
+    pub done_rows: u32,
+}
+
 impl Store {
     // ---------------------------------------------------------------- plans
 
@@ -271,6 +283,42 @@ impl Store {
             .query_map(params![op], journal_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// One page of an operation's journal, in order.
+    pub fn journal_page(&self, op: &str, offset: u32, limit: u32) -> StoreResult<Vec<JournalRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT seq, action, src_path, dst_path, size_bytes, mtime, status, error_code
+             FROM journal WHERE operation_id = ?1 ORDER BY seq LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![op, limit, offset], journal_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Counts for an operation's summary, without loading its rows.
+    pub fn journal_counts(&self, op: &str) -> StoreResult<JournalCounts> {
+        Ok(self.conn().query_row(
+            "SELECT
+                COALESCE(SUM(action <> 'trash'), 0),
+                COALESCE(SUM(action <> 'trash' AND status IN ('done', 'undone')), 0),
+                COALESCE(SUM(action <> 'trash' AND status = 'failed'), 0),
+                COALESCE(SUM(action <> 'trash' AND status = 'skipped'), 0),
+                COALESCE(SUM(status = 'done'), 0)
+             FROM journal WHERE operation_id = ?1",
+            params![op],
+            |r| {
+                Ok(JournalCounts {
+                    items: r.get(0)?,
+                    succeeded: r.get(1)?,
+                    failed: r.get(2)?,
+                    skipped: r.get(3)?,
+                    done_rows: r.get(4)?,
+                })
+            },
+        )?)
     }
 
     /// Operations left `running` by a crash or forced quit, with their

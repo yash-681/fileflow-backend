@@ -47,4 +47,20 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws
 mdns-sd = "0.22"
 blake3 = "1"
 postcard = { version = "1", features = ["use-std"] }
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 trash = "5"
+
+# Build output size. Debug builds keep file:line backtraces for our code but
+# no debug info for dependencies (most of target/ was dependency DWARF).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Release: one codegen unit + thin LTO for a smaller, faster binary; symbols
+# stripped (crash reports still get file:line from panics).
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

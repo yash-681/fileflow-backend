@@ -40,6 +40,15 @@ jobs:
       - name: Test (also regenerates /bindings)
         run: cargo test --workspace
 
+      # Not a pass/fail gate: prints scan speed, database size and query times
+      # for 50,000 files on each OS (filesystems differ: APFS, NTFS, ext4).
+      - name: Scan benchmark (50K files)
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" scripts/bench/gen_tree.py "$RUNNER_TEMP/bench-tree" 50000 --small
+          FP_BENCH_DIR="$RUNNER_TEMP/bench-tree" cargo test -p fileporter --lib scan_bench -- --ignored --nocapture
+
       - name: Generated TypeScript bindings are committed
         if: runner.os == 'Linux'
         run: git diff --exit-code -- bindings

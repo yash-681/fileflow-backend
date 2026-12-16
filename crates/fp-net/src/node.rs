@@ -60,6 +60,8 @@ type Rx = mpsc::Receiver<Result<Msg, WireError>>;
 pub struct NodeConfig {
     /// Where the identity lives (the app data folder).
     pub data_dir: PathBuf,
+    /// Where the device key is kept.
+    pub key_store: crate::identity::KeyStore,
     pub store: Arc<Store>,
     pub events: Arc<dyn EventSink>,
     pub name: String,
@@ -70,6 +72,8 @@ pub struct NodeConfig {
     pub downloads_dir: PathBuf,
     /// Advertise and browse with mDNS (off in tests).
     pub discovery: bool,
+    /// Advertise this device ("Visible to nearby computers").
+    pub discoverable: bool,
     /// Where Replace puts the user's existing file.
     pub trash: Trash,
 }
@@ -86,16 +90,8 @@ pub enum Trash {
 impl Trash {
     fn put(&self, path: &Path) -> Result<(), String> {
         match self {
-            Trash::System => move_to_trash(path),
-            Trash::Folder(dir) => {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                let name = path.file_name().ok_or("no file name")?;
-                let mut dest = dir.join(name);
-                if std::fs::symlink_metadata(&dest).is_ok() {
-                    dest = keep_both_path(&dest);
-                }
-                std::fs::rename(path, dest).map_err(|e| e.to_string())
-            }
+            Trash::System => move_to_trash(path).map(|_| ()),
+            Trash::Folder(dir) => fp_fs::trash::move_to_folder(dir, path).map(|_| ()),
         }
     }
 }
@@ -143,6 +139,7 @@ struct Inner {
     selections: Mutex<HashMap<String, Arc<Selection>>>,
     sent_from: Mutex<HashMap<String, String>>,
     discovery: Mutex<Option<Discovery>>,
+    visible: std::sync::atomic::AtomicBool,
     shutdown: CancellationToken,
 }
 
@@ -241,7 +238,7 @@ struct Fail(AppError, bool);
 
 impl Node {
     pub async fn start(cfg: NodeConfig) -> Result<Node, AppError> {
-        let id = Identity::load_or_create(&cfg.data_dir).map_err(|e| {
+        let id = Identity::load(&cfg.data_dir, &cfg.key_store).map_err(|e| {
             tracing::error!(error = %e, "identity");
             AppError::internal("FilePorter couldn't set up this computer's sharing identity.")
         })?;
@@ -277,6 +274,7 @@ impl Node {
             selections: Default::default(),
             sent_from: Default::default(),
             discovery: Default::default(),
+            visible: std::sync::atomic::AtomicBool::new(cfg.discoverable),
             shutdown: CancellationToken::new(),
         }));
 
@@ -320,10 +318,33 @@ impl Node {
         lock(&self.0.name).clone()
     }
 
-    /// Device name changed in Settings. Takes effect for new connections;
-    /// the mDNS advertisement updates on the next start.
+    /// Device name changed in Settings: used for new connections and
+    /// re-advertised on the network at once.
     pub fn set_name(&self, name: &str) {
         *lock(&self.0.name) = name.to_string();
+        if let Some(d) = lock(&self.0.discovery).as_mut() {
+            if let Err(e) = d.set_name(name) {
+                tracing::warn!(error = %e.message, "couldn't re-advertise the new name");
+            }
+        }
+    }
+
+    /// "Visible to nearby computers" setting. Hidden: not advertised, and
+    /// pairing requests from new computers are refused. Trusted computers
+    /// can still connect, and this computer still sees others.
+    pub fn set_discoverable(&self, visible: bool) {
+        self.0
+            .visible
+            .store(visible, std::sync::atomic::Ordering::SeqCst);
+        if let Some(d) = lock(&self.0.discovery).as_mut() {
+            if let Err(e) = d.set_visible(visible) {
+                tracing::warn!(error = %e.message, "couldn't change visibility");
+            }
+        }
+    }
+
+    pub fn is_discoverable(&self) -> bool {
+        self.0.visible.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn shutdown(&self) {
@@ -357,6 +378,7 @@ impl Node {
                 &self.name(),
                 Os::current(),
                 self.0.port,
+                self.is_discoverable(),
                 move |f| {
                     if let Some(inner) = weak.upgrade() {
                         Node(inner).on_found(f);
@@ -676,6 +698,13 @@ impl Node {
                     addr,
                 );
                 let _ = write_msg(&mut stream, &self.hello(Purpose::Probe)).await;
+            }
+            Purpose::Pair if !self.is_discoverable() => {
+                let e = AppError::new(
+                    ErrorCode::PairingFailed,
+                    "That computer is hidden from nearby computers. Turn on “Visible to nearby computers” in its Settings, then try again.",
+                );
+                let _ = write_msg(&mut stream, &reject_msg(&e)).await;
             }
             Purpose::Pair => {
                 self.remember(
@@ -1012,6 +1041,9 @@ impl Node {
             error: None,
         })?;
         lock(&self.0.sent_from).insert(tid.clone(), selection_id.to_string());
+        if let Err(e) = self.0.store.transfer_set_source(&tid, &sel.roots) {
+            tracing::warn!(error = %e, "couldn't save what was sent (Retry after restart won't work)");
+        }
         let token = self.track(&tid);
         let node = self.clone();
         let id = tid.clone();
@@ -1034,10 +1066,24 @@ impl Node {
                 "Only the sender can retry a transfer.",
             ));
         }
-        let sel = lock(&self.0.sent_from)
+        let in_memory = lock(&self.0.sent_from)
             .get(tid)
             .cloned()
-            .ok_or_else(|| AppError::not_found("Pick the files again to resend them."))?;
+            .filter(|sel| lock(&self.0.selections).contains_key(sel));
+        let sel = match in_memory {
+            Some(sel) => sel,
+            // After a restart: rebuild from what was picked, as it is now.
+            None => {
+                let roots = self
+                    .0
+                    .store
+                    .transfer_source(tid)?
+                    .filter(|r| !r.is_empty())
+                    .ok_or_else(|| AppError::not_found("Pick the files again to resend them."))?;
+                let rebuilt = Selection::build(&roots)?;
+                self.add_selection(rebuilt).selection_id.unwrap_or_default()
+            }
+        };
         self.send(&t.device_id, &sel).await
     }
 
@@ -1338,6 +1384,62 @@ impl Node {
         self.finish(&tid, res);
     }
 
+    /// Make every file in `batch` durable with one flush, then put each in
+    /// place. A file only ever appears under its real name after it matched
+    /// the sender's hash and reached the disk.
+    async fn commit(
+        &self,
+        batch: &mut Batch,
+        choices: &HashMap<u32, ConflictPolicy>,
+        failed: &mut Vec<u32>,
+    ) {
+        if batch.files.is_empty() {
+            return;
+        }
+        let synced = match batch.last.take() {
+            Some(f) => full_sync(f).await,
+            None => Ok(()),
+        };
+        batch.bytes = 0;
+        for v in std::mem::take(&mut batch.files) {
+            if let Err(e) = &synced {
+                tracing::warn!(error = %e, "received files couldn't be flushed to disk");
+                let _ = std::fs::remove_file(&v.part);
+                failed.push(v.id);
+                continue;
+            }
+            let exists = std::fs::symlink_metadata(&v.target).is_ok();
+            let replace = exists
+                && choices.get(&v.id) == Some(&ConflictPolicy::Replace)
+                && !v.target.is_dir();
+            // Replace = the user's file goes to the Trash first. If
+            // that fails, keep both rather than lose anything.
+            let trashed = replace && {
+                let (t, trash) = (v.target.clone(), self.0.trash.clone());
+                match tokio::task::spawn_blocking(move || trash.put(&t)).await {
+                    Ok(Ok(())) => true,
+                    other => {
+                        tracing::warn!(
+                            ?other,
+                            "couldn't move the replaced file to the Trash; keeping both"
+                        );
+                        false
+                    }
+                }
+            };
+            let final_path = if exists && !trashed {
+                keep_both_path(&v.target)
+            } else {
+                v.target.clone()
+            };
+            if let Err(e) = std::fs::rename(&v.part, &final_path) {
+                tracing::warn!(error = %e, "received file couldn't be put in place");
+                let _ = std::fs::remove_file(&v.part);
+                failed.push(v.id);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn receive_inner(
         &self,
@@ -1487,7 +1589,11 @@ impl Node {
             discard(cur);
             Fail(mismatch(), true)
         };
+        // Verified files waiting for one shared flush to disk before they're
+        // put in place (see `commit`).
+        let mut batch = Batch::default();
 
+        let outcome: Result<(), Fail> = async {
         loop {
             let m = tokio::select! {
                 _ = token.cancelled() => {
@@ -1551,40 +1657,22 @@ impl Node {
                     let Some(mut c) = cur.take() else {
                         return Err(protocol(&mut cur));
                     };
-                    let flushed = c.file.flush().await.and(c.file.sync_all().await);
+                    let flushed = match c.file.flush().await {
+                        Ok(()) => light_sync(&c.file).await,
+                        Err(e) => Err(e),
+                    };
                     let ok = flushed.is_ok()
                         && c.written == c.expected
                         && c.hasher.finalize().as_bytes() == &blake3;
-                    drop(c.file);
                     if ok {
-                        let exists = std::fs::symlink_metadata(&c.target).is_ok();
-                        let replace = exists
-                            && choices.get(&c.id) == Some(&ConflictPolicy::Replace)
-                            && !c.target.is_dir();
-                        // Replace = the user's file goes to the Trash first. If
-                        // that fails, keep both rather than lose anything.
-                        let trashed = replace
-                            && {
-                                let (t, trash) = (c.target.clone(), self.0.trash.clone());
-                                match tokio::task::spawn_blocking(move || trash.put(&t)).await {
-                                    Ok(Ok(())) => true,
-                                    other => {
-                                        tracing::warn!(?other, "couldn't move the replaced file to the Trash; keeping both");
-                                        false
-                                    }
-                                }
-                            };
-                        let final_path = if exists && !trashed {
-                            keep_both_path(&c.target)
-                        } else {
-                            c.target.clone()
-                        };
-                        if let Err(e) = std::fs::rename(&c.part, &final_path) {
-                            tracing::warn!(error = %e, "received file couldn't be put in place");
-                            let _ = std::fs::remove_file(&c.part);
-                            failed.push(c.id);
+                        batch.bytes += c.written;
+                        batch.files.push(Verified { id: c.id, target: c.target, part: c.part });
+                        batch.last = Some(c.file);
+                        if batch.files.len() >= BATCH_FILES || batch.bytes >= BATCH_BYTES {
+                            self.commit(&mut batch, &choices, &mut failed).await;
                         }
                     } else {
+                        drop(c.file);
                         tracing::warn!(file = c.id, "received file failed verification");
                         let _ = std::fs::remove_file(&c.part);
                         failed.push(c.id);
@@ -1599,6 +1687,7 @@ impl Node {
                     if cur.is_some() {
                         return Err(protocol(&mut cur));
                     }
+                    self.commit(&mut batch, &choices, &mut failed).await;
                     self.set_state(tid, TransferState::Verifying, false, None);
                     put(
                         wr,
@@ -1627,6 +1716,13 @@ impl Node {
                 }
             }
         }
+        Ok(())
+        }
+        .await;
+        // Files already verified are kept even if the transfer then stopped,
+        // as they were before batching.
+        self.commit(&mut batch, &choices, &mut failed).await;
+        outcome?;
         if failed.is_empty() {
             Ok(())
         } else {
@@ -1649,6 +1745,86 @@ struct Incoming {
     hasher: blake3::Hasher,
     written: u64,
     expected: u64,
+}
+
+/// Flush a received file in groups: up to this many files or bytes share one
+/// full disk flush. Flushing each 4 KB file on its own capped transfers at
+/// ~200 files/s on macOS (each full flush is ~5 ms).
+const BATCH_FILES: usize = 256;
+const BATCH_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A received file that matched its hash, waiting to be put in place.
+struct Verified {
+    id: u32,
+    target: PathBuf,
+    part: PathBuf,
+}
+
+#[derive(Default)]
+struct Batch {
+    files: Vec<Verified>,
+    bytes: u64,
+    /// The newest file's handle, used for the batch's full flush.
+    last: Option<tokio::fs::File>,
+}
+
+/// Per-file step of the two-step flush.
+/// macOS: plain `fsync` hands the file's data to the drive (cheap); the
+/// batch's `F_FULLFSYNC` then empties the drive's cache for all of them.
+/// Linux: nothing here; the batch's `syncfs` writes every file at once.
+/// Elsewhere (Windows): a full flush per file, as before.
+async fn light_sync(f: &tokio::fs::File) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let std = f.try_clone().await?.into_std().await;
+        return tokio::task::spawn_blocking(move || {
+            // SAFETY: `std` owns a valid descriptor for the whole call.
+            if unsafe { libc::fsync(std.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = f;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    f.sync_all().await
+}
+
+/// Batch step of the two-step flush; see [`light_sync`].
+async fn full_sync(f: tokio::fs::File) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        // std's sync_all is F_FULLFSYNC on Apple platforms.
+        return f.sync_all().await;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let std = f.into_std().await;
+        return tokio::task::spawn_blocking(move || {
+            // SAFETY: `std` owns a valid descriptor for the whole call.
+            if unsafe { libc::syncfs(std.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+    }
+    #[allow(unreachable_code)]
+    {
+        drop(f);
+        Ok(())
+    }
 }
 
 fn discard(cur: &mut Option<Incoming>) {
