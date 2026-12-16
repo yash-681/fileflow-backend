@@ -2,7 +2,7 @@
 import type { SpaceInsight } from "./SpaceInsight";
 
 /**
- * Bounded, read-only measurements of known storage locations outside
+ * Read-only measurements of known storage locations outside
  * explicitly granted folders.
  */
 export type SpaceInsightsSummary = { 

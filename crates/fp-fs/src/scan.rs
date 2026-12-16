@@ -251,6 +251,7 @@ fn platform_cloud_roots(_root: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn cloud_roots_to_skip(root: &Path, home: &Path) -> Vec<PathBuf> {
     [
         home.join("Library/CloudStorage"),
@@ -646,12 +647,14 @@ mod tests {
             vec!["local.txt"]
         );
         assert_eq!(stats.skipped_protected_count, 2);
+        let mut skipped: Vec<_> = stats
+            .skipped_protected
+            .iter()
+            .map(|path| (path.path.as_str(), path.reason))
+            .collect();
+        skipped.sort_unstable_by_key(|(path, _)| *path);
         assert_eq!(
-            stats
-                .skipped_protected
-                .iter()
-                .map(|path| (path.path.as_str(), path.reason))
-                .collect::<Vec<_>>(),
+            skipped,
             vec![
                 ("Library/CloudStorage", ProtectedFolderSkipReason::Cloud),
                 ("Library/Mobile Documents", ProtectedFolderSkipReason::Cloud),

@@ -2,9 +2,10 @@
 //! (and in `fp-fs`) during Milestone 8.
 
 use fp_core::dto::{
-    Capabilities, ComputerAccessStatus, FolderAccessStatus, FullDiskAccessStatus, Os,
-    PrivacySettingsPane, ProtectedFolderAccess,
+    Capabilities, ComputerAccessStatus, FullDiskAccessStatus, Os, PrivacySettingsPane,
 };
+#[cfg(target_os = "macos")]
+use fp_core::dto::{FolderAccessStatus, ProtectedFolderAccess};
 #[cfg(not(target_os = "macos"))]
 use fp_core::ErrorCode;
 use fp_core::{AppError, AppResult};
@@ -51,15 +52,6 @@ pub fn capabilities() -> Capabilities {
             Os::Linux => "Files",
         }
         .to_string(),
-    }
-}
-
-#[cfg(test)]
-mod capability_tests {
-    #[test]
-    fn trash_undo_only_where_trash_reports_the_location() {
-        // fp_fs::trash returns the trashed file's new location only on macOS.
-        assert_eq!(super::capabilities().trash_undo, cfg!(target_os = "macos"));
     }
 }
 
@@ -181,9 +173,9 @@ pub fn open_privacy_settings(pane: PrivacySettingsPane) -> AppResult<()> {
         if status.success() {
             return Ok(());
         }
-        return Err(AppError::internal(
+        Err(AppError::internal(
             "macOS couldn't open the requested Privacy & Security settings pane.",
-        ));
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -195,10 +187,17 @@ pub fn open_privacy_settings(pane: PrivacySettingsPane) -> AppResult<()> {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use super::*;
 
+    #[test]
+    fn trash_undo_only_where_trash_reports_the_location() {
+        assert_eq!(super::capabilities().trash_undo, cfg!(target_os = "macos"));
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn probes_report_accessible_and_unavailable_folders() {
         let home = tempfile::tempdir().unwrap();
@@ -227,6 +226,7 @@ mod tests {
         assert_eq!(status.full_disk_access, FullDiskAccessStatus::Granted);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn unavailable_privacy_probes_leave_full_disk_access_unknown() {
         assert_eq!(

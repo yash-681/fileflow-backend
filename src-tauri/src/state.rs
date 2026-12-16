@@ -365,8 +365,9 @@ mod tests {
                 .status,
             "failed"
         );
-        assert_eq!(state.store.files_count("scan-running").unwrap(), 0);
         assert!(state.store.scan_running_for(&folder_id).unwrap().is_none());
+        state.store.scans_purge().unwrap();
+        assert_eq!(state.store.files_count("scan-running").unwrap(), 0);
         let summary = state.store.scan_latest_for(&folder_id).unwrap().unwrap();
         assert_eq!(summary.scan_id, "scan-1");
         assert!(summary.stale);

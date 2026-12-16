@@ -1345,18 +1345,21 @@ fn project_aware_duplicates_and_folder_cleanups_through_ipc() {
     w("site/b.txt", &[4u8; 500]);
     w("site copy/a.txt", &[3u8; 400]);
     w("site copy/b.txt", &[4u8; 500]);
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
-    for path in [
-        "web/node_modules",
-        "web/node_modules/a",
-        "web/node_modules/b",
-        "web/node_modules/a/LICENSE",
-        "web/node_modules/b/LICENSE",
-    ] {
-        std::fs::File::open(root.join(path))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
+    #[cfg(unix)]
+    {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
+        for path in [
+            "web/node_modules",
+            "web/node_modules/a",
+            "web/node_modules/b",
+            "web/node_modules/a/LICENSE",
+            "web/node_modules/b/LICENSE",
+        ] {
+            std::fs::File::open(root.join(path))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
     }
     let folder = h.grant(&root);
     let (_, done) = h.scan(&folder);
@@ -1469,38 +1472,41 @@ fn project_aware_duplicates_and_folder_cleanups_through_ipc() {
     );
     assert!(!root.join("site copy").exists());
 
-    // Regenerable folders, then undo.
-    let r = h.ok(
-        "regenerable_folders_list",
-        Some(json!({ "scanId": scan_id })),
-    );
-    assert_eq!(r["items"][0]["relPath"], "web/node_modules", "{r}");
-    assert_eq!(r["items"][0]["restoreHint"], "npm install");
-    let plan = h.ok(
-        "regenerable_folders_preview",
-        Some(json!({ "scanId": scan_id, "folderPaths": ["web/node_modules"] })),
-    );
-    assert_eq!(plan["title"], "Move 1 dependency folder to Trash");
-    let op = h.ok("operation_apply", Some(json!({ "planId": plan["planId"] })))["operationId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(h.wait_event("op://completed", &op)["status"], "completed");
-    assert!(!root.join("web/node_modules").exists());
-    let u = h.ok("operation_undo", Some(json!({ "id": op })))["operationId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(h.wait_event("op://completed", &u)["status"], "completed");
-    assert!(root.join("web/node_modules/a/LICENSE").exists());
-    assert_error(
-        &h.err(
+    // The open-file check uses lsof; exercise successful cleanup on Unix.
+    #[cfg(unix)]
+    {
+        let r = h.ok(
+            "regenerable_folders_list",
+            Some(json!({ "scanId": scan_id })),
+        );
+        assert_eq!(r["items"][0]["relPath"], "web/node_modules", "{r}");
+        assert_eq!(r["items"][0]["restoreHint"], "npm install");
+        let plan = h.ok(
             "regenerable_folders_preview",
-            Some(json!({ "scanId": scan_id, "folderPaths": ["web"] })),
-        ),
-        "E_INVALID_INPUT",
-        false,
-    );
+            Some(json!({ "scanId": scan_id, "folderPaths": ["web/node_modules"] })),
+        );
+        assert_eq!(plan["title"], "Move 1 dependency folder to Trash");
+        let op = h.ok("operation_apply", Some(json!({ "planId": plan["planId"] })))["operationId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(h.wait_event("op://completed", &op)["status"], "completed");
+        assert!(!root.join("web/node_modules").exists());
+        let u = h.ok("operation_undo", Some(json!({ "id": op })))["operationId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(h.wait_event("op://completed", &u)["status"], "completed");
+        assert!(root.join("web/node_modules/a/LICENSE").exists());
+        assert_error(
+            &h.err(
+                "regenerable_folders_preview",
+                Some(json!({ "scanId": scan_id, "folderPaths": ["web"] })),
+            ),
+            "E_INVALID_INPUT",
+            false,
+        );
+    }
     std::env::remove_var("FILEPORTER_TRASH_DIR");
 }
 

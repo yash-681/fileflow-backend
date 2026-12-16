@@ -24,7 +24,7 @@ recorded in `e2e/report` (see "Evidence").
 | 3 | EULA approved by legal (`docs/legal/EULA.md`) and added to the installers | Legal | ☐ |
 | 4 | Privacy notice approved and published (`docs/legal/PRIVACY.md`) | Legal / DPO | ☐ |
 | 5 | Open-source licence notices compiled for the bundled dependencies | Legal / Engineering | ☐ |
-| 6 | Release version number set (currently 0.1.0) | Product | ☐ |
+| 6 | Release tag matches the app and workspace version | Product | ☐ |
 | 7 | Manual check on a clean Windows 10/11 and macOS 11+ machine with the signed installers | QA | ☐ |
 | 8 | Two-computer sharing check over real Wi-Fi (CI tests two instances on one machine) | QA | ☐ |
 | 9 | Support contact and update policy decided | Product | ☐ |

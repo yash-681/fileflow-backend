@@ -11,7 +11,9 @@ use fp_core::events::Recorder;
 use fp_core::ErrorCode;
 use fp_fs::scan::rel_to_path;
 use fp_organize::apply::{self, Env};
-use fp_organize::{cleanup, duplicates, file_cleanup, history, plan, undo};
+#[cfg(unix)]
+use fp_organize::history;
+use fp_organize::{cleanup, duplicates, file_cleanup, plan, undo};
 use fp_store::scans::ScanCounts;
 use fp_store::Store;
 use tokio_util::sync::CancellationToken;
@@ -656,6 +658,7 @@ fn exclusions_and_kept_groups_survive_a_rescan() {
 
 // ------------------------------------------------- regenerable folders
 
+#[cfg(unix)]
 fn regen_tree() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("web/package.json", b"{}".to_vec()),
@@ -672,6 +675,7 @@ fn regen_tree() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+#[cfg(unix)]
 fn age_tree(path: &Path) {
     let metadata = fs::symlink_metadata(path).unwrap();
     if metadata.is_dir() {
@@ -685,6 +689,7 @@ fn age_tree(path: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn aged_regen_fixture() -> Fx {
     let mut f = fx(&[&regen_tree()]);
     age_tree(f.root());
@@ -692,6 +697,7 @@ fn aged_regen_fixture() -> Fx {
     f
 }
 
+#[cfg(unix)]
 fn has_lsof() -> bool {
     std::process::Command::new("lsof")
         .arg("-v")

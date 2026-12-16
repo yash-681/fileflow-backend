@@ -788,7 +788,9 @@ impl Store {
             let mut out: HashMap<String, Vec<FileRecord>> = HashMap::new();
             let mut rows = stmt.query(args.as_slice())?;
             while let Some(r) = rows.next()? {
-                out.entry(r.get(15)?).or_default().push(file_from_row(r)?);
+                out.entry(r.get("gid")?)
+                    .or_default()
+                    .push(file_from_row(r)?);
             }
             Ok(out)
         };
@@ -960,7 +962,8 @@ const MEMBER_COLS: &str = "fl.id AS f_id, fl.name AS f_name, fl.rel_path AS f_re
     fl.extension AS f_ext, fl.size_bytes AS f_size, fl.created_at AS f_created,
     fl.modified_at AS f_modified, fl.file_kind AS f_kind, fl.is_placeholder AS f_ph,
     fl.is_symlink AS f_sym, fl.is_hidden AS f_hidden, fl.content_hash AS f_hash,
-    g.id AS g_id, g.path AS g_path, fl.partial_hash AS f_partial";
+    g.id AS g_id, g.path AS g_path, fl.partial_hash AS f_partial,
+    fl.allocated_bytes, fl.file_identity, fl.hard_link_count, fl.private_bytes, fl.clone_identity";
 
 /// `ORDER BY` terms putting the copy to keep first, and their arguments,
 /// numbered from `?{first}`. Ties go by folder, then file id.

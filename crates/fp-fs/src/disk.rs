@@ -75,7 +75,7 @@ pub fn volumes() -> io::Result<VolumeStorageSummary> {
             .capacity()
             .checked_mul(std::mem::size_of::<libc::statfs>())
             .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "mount list too large"))?;
+            .ok_or_else(|| io::Error::other("mount list too large"))?;
         let count = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
         if count < 0 {
             return Err(io::Error::last_os_error());
@@ -84,7 +84,7 @@ pub fn volumes() -> io::Result<VolumeStorageSummary> {
             capacity = mounts
                 .capacity()
                 .checked_mul(2)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "mount list too large"))?;
+                .ok_or_else(|| io::Error::other("mount list too large"))?;
             continue;
         }
         unsafe { mounts.set_len(count as usize) };

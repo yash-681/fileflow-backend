@@ -803,7 +803,7 @@ impl Store {
         };
         let now = fp_core::time::now();
         for id in &ids {
-            let mut counts = journal_counts_for(&tx, &id)?;
+            let mut counts = journal_counts_for(&tx, id)?;
             counts.done_rows = 0;
             let (dups, organised): (i64, i64) =
                 tx.query_row(&lifetime_sql("o.id = ?1"), params![id], |r| {

@@ -446,7 +446,7 @@ mod tests {
         let protected = dir.path().join("protected");
         std::fs::create_dir(&protected).unwrap();
         std::fs::write(protected.join("file"), "x").unwrap();
-        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_dir(&protected).is_ok() {
             std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o700)).unwrap();
             return;

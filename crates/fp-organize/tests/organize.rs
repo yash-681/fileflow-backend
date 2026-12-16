@@ -2606,15 +2606,8 @@ fn installer_suggestion_uses_cleanup_preview_history_and_undo() {
         ("Downloads/fresh.pkg", b"new"),
         ("Documents/other.dmg", b"other"),
     ]);
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
-    fs::File::open(fx.root.join("Downloads/setup.dmg"))
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    fs::File::open(fx.root.join("Documents/other.dmg"))
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
+    set_mtime(&fx.root.join("Downloads/setup.dmg"), 8);
+    set_mtime(&fx.root.join("Documents/other.dmg"), 8);
     fx.scan_id = rescan(&fx.store, &fx.root);
     let page = suggest::list(
         &fx.store,
