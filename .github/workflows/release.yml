@@ -37,7 +37,15 @@ jobs:
             label: Windows
             shots: ""
     runs-on: ${{ matrix.os }}
+    env:
+      # secrets.* can't be read directly in a step's `if:`, so surface it
+      # through env first (env.* is allowed there).
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
+    outputs:
+      mac_signed: ${{ steps.signing.outputs.mac_signed }}
     steps:
+      - id: signing
+        run: echo "mac_signed=$HAS_APPLE_SIGNING" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           path: fileporter-backend
@@ -70,7 +78,7 @@ jobs:
         # Only when an Apple Developer ID cert is actually configured (see
         # docs/legal/RELEASE_SIGNOFF.md); until then, tag builds fall back to
         # the ad-hoc-signed build below rather than hard-failing the release.
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_CERTIFICATE != ''
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && env.HAS_APPLE_SIGNING == 'true'
         working-directory: fileporter-backend
         shell: bash
         env:
@@ -101,7 +109,7 @@ jobs:
           npx --yes @tauri-apps/cli@2 build --ci
 
       - name: Verify macOS release signature and notarization
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_CERTIFICATE != ''
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && env.HAS_APPLE_SIGNING == 'true'
         working-directory: fileporter-backend
         shell: bash
         env:
@@ -125,7 +133,7 @@ jobs:
           spctl --assess --type execute --verbose=2 "${apps[0]}"
 
       - name: Installers (development macOS and Windows)
-        if: runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v') || secrets.APPLE_CERTIFICATE == ''
+        if: runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/v') || env.HAS_APPLE_SIGNING != 'true'
         working-directory: fileporter-backend
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -256,4 +264,8 @@ jobs:
             - **Mac (Apple silicon):** FilePorter-mac.dmg
             - **Windows 10/11:** FilePorter-windows-setup.exe (or the .msi)
 
-            Mac releases are signed with Developer ID and notarized by Apple. The Windows installer is not yet code-signed.
+            Install without security warnings (same files, checked against this release's SHA-256):
+            - **Mac (Terminal):** `curl -fsSL https://fileporter-website.yashwantsinghrandhir.workers.dev/install.sh | sh`
+            - **Windows (PowerShell):** `irm https://fileporter-website.yashwantsinghrandhir.workers.dev/install.ps1 | iex`
+
+            ${{ needs.build.outputs.mac_signed == 'true' && 'Mac releases are signed with Developer ID and notarized by Apple. The Windows installer is not yet code-signed.' || 'Downloading the files directly works too; the app is not code-signed yet, so the first time: on a Mac, System Settings to Privacy and Security to Open Anyway; on Windows, More info to Run anyway.' }}
